@@ -5,11 +5,11 @@ import app.rogertts.voice.Language
 
 /**
  * What the text-to-speech engine sends to the model: the cleaned text, split where a
- * reader would breathe (see [speechPieces]), and a seed derived from content so the same
+ * speaker would breathe (see [speechPieces]), and a seed derived from content so the same
  * text in the same voice sounds the same every time it is spoken.
  */
 
-/** Our own scene-break mark from the book format; not a word, so never read aloud. */
+/** A scene-break mark some apps put in their text; not a word, so never read aloud. */
 private const val SCENE_BREAK = "\u2042"
 
 /**
@@ -42,9 +42,9 @@ private val CJK_GAP_RE = Regex(
 )
 
 /**
- * The text as the voice gets it: the book's own words and punctuation, untouched where
+ * The text as the voice gets it: its own words and punctuation, untouched where
  * the model can make sense of them. Dashes, ellipses, quotation marks and brackets are
- * how a book marks a pause, a trailing-off or a voice changing, and the model was
+ * how a text marks a pause, a trailing-off or a voice changing, and the model was
  * trained on text that has them; deleting them ran "他说——我不去" together as
  * "他说我不去". So the pauses are the model's to judge, and only three things change:
  * a link and our own scene-break mark go (they are not words), a paragraph that ends
@@ -109,7 +109,7 @@ fun scriptSegments(text: String): List<Pair<String, Boolean>> {
 }
 
 /**
- * An overlong passage, cut where a reader would breathe, for the voice only.
+ * An overlong passage, cut where a speaker would breathe, for the voice only.
  *
  * Like MultiTTS's 句长限制: beyond [maxUnits] the text is spoken as consecutive pieces
  * split at sentence ends and at commas, semicolons and colons, joined into one stream.
@@ -201,7 +201,7 @@ internal fun units(text: String): Int {
  */
 internal fun maxFrames(text: String): Int = minOf(30 + 7 * units(text), 2000)
 
-/** As long as a chunk is, but for one holding a single longer sentence: see `ChapterText.STRETCH`. */
+/** Longest piece, in units (see [units]): a few sentences, never a whole paragraph. */
 private const val MAX_PIECE_UNITS = 160
 
 /** Given a few words alone, the model tends to echo the tail of the last one. */

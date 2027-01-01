@@ -9,7 +9,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 /**
- * Where a model can come from; the reader picks, with each one's speed in front of them.
+ * Where a model can come from; the user picks, with each one's speed in front of them.
  * The same bytes everywhere — checked in 2026-12: same size and SHA-256 on all three —
  * and checked again on arrival.
  *

@@ -83,15 +83,15 @@ sealed interface DownloadState {
 }
 
 /**
- * Where the models live and how they get there: the reader picks a source, the system's
+ * Where the models live and how they get there: the user picks a source, the system's
  * [DownloadManager] does the rest — carrying on after a lost connection or a closed app,
  * with its own notification. A model is downloaded once, so this stays small on purpose:
- * no pausing, no switching sources, no retrying behind the reader's back. It either
+ * no pausing, no switching sources, no retrying behind the user's back. It either
  * arrives or it is offered again.
  *
  * Files go to the app-specific external directory: removed with the app, writable by the
  * download manager, and reachable by `adb push` during development. Mobile data is
- * allowed: the sizes are shown before the reader taps download, and the choice is theirs.
+ * allowed: the sizes are shown before the user taps download, and the choice is theirs.
  */
 @Singleton
 class ModelStore @Inject constructor(

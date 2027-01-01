@@ -1,6 +1,6 @@
 package app.rogertts.util
 
-/** What went wrong, as the reader will be told it: the user only ever sees a sentence built from [ErrorCode]. */
+/** What went wrong, as the user will be told it: the user only ever sees a sentence built from [ErrorCode]. */
 enum class ErrorCode {
     /** The model files are not on the phone yet. */
     MODEL_MISSING,

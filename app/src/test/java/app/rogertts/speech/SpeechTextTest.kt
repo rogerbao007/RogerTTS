@@ -88,7 +88,7 @@ class SpeechTextTest {
     }
 
     @Test
-    fun `punctuation reaches the voice as the book has it`() {
+    fun `punctuation reaches the voice as written`() {
         // Dashes, ellipses, quotes and brackets are where the model pauses or changes voice.
         assertEquals("他说——我不去……", cleanForTts("他说——我不去……"))
         assertEquals("他说：“你好。”（笑）", cleanForTts("他说：“你好。”（笑）"))

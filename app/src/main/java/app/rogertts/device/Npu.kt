@@ -7,7 +7,7 @@ import javax.inject.Singleton
 
 /** The NPU as the settings page shows it. */
 data class NpuState(
-    /** What the reader chose. */
+    /** What the user chose. */
     val on: Boolean,
     /** Chosen, but it would not open, and the CPU is doing the work. */
     val failed: Boolean = false,

@@ -93,7 +93,7 @@ class SpeechEngine @Inject constructor(
 
     /**
      * Takes the engine for one audition in the settings page. False when a reading already
-     * holds it: better to say the sample could not be played than to speak over the book.
+     * holds it: better to say the sample could not be played than to speak over the caller.
      */
     fun beginPreview(token: Any, timeoutMs: Long = PREVIEW_WAIT_MS): Boolean {
         if (!session.tryAcquire(timeoutMs, TimeUnit.MILLISECONDS)) return false
@@ -125,7 +125,7 @@ class SpeechEngine @Inject constructor(
 
     // ── speaking ─────────────────────────────────────────────────────────────
 
-    /** True when finished, false when cancelled. Throws when the reader has to be told something. */
+    /** True when finished, false when cancelled. Throws when the user has to be told something. */
     fun synthesize(text: String, voice: TtsVoice, language: Language, seed: Long, lead: Lead, sink: PcmSink): Boolean {
         useLock.lock()
         try {
