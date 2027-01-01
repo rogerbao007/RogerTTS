@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  The models (1.1 GB, downloadable) and the voice packs stay out of cloud backups; a
+  download under way belongs to this phone. Settings travel with device transfer, so a
+  new phone keeps the chosen voices, speed and pitch.
+-->
+<data-extraction-rules>
+    <cloud-backup>
+        <exclude domain="external" path="models/" />
+        <exclude domain="file" path="models/" />
+        <exclude domain="file" path="voice/" />
+        <exclude domain="sharedpref" path="downloads.xml" />
+    </cloud-backup>
+    <device-transfer>
+        <exclude domain="external" path="models/" />
+        <exclude domain="file" path="models/" />
+        <exclude domain="file" path="voice/" />
+    </device-transfer>
+</data-extraction-rules>

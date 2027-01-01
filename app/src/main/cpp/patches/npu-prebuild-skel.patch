@@ -1,0 +1,29 @@
+ggml-hexagon's HTP programs (libggml-htp-v*.so) are built by the Hexagon toolchain, which
+only runs on x86. When GGML_HEXAGON_PREBUILT_SKELS is on the app ships them from
+jniLibs instead and only the host half is compiled (SDK headers + qaic for the IDL).
+
+--- a/src/ggml-hexagon/CMakeLists.txt
++++ b/src/ggml-hexagon/CMakeLists.txt
+@@ -79,13 +79,16 @@
+     set(HTP_PROJECTS ${HTP_PROJECTS} PARENT_SCOPE)
+ endfunction()
+ 
+-build_htp_skel(v73)
+-build_htp_skel(v75)
+-build_htp_skel(v79)
+-build_htp_skel(v81)
++option(GGML_HEXAGON_PREBUILT_SKELS "ggml-hexagon: use prebuilt HTP programs (no Hexagon toolchain at build time)" OFF)
++if (NOT GGML_HEXAGON_PREBUILT_SKELS)
++    build_htp_skel(v73)
++    build_htp_skel(v75)
++    build_htp_skel(v79)
++    build_htp_skel(v81)
+ 
+-# Install Hexagon skels required at runtime
+-install(FILES ${HTP_SKELS} TYPE LIB)
++    # Install Hexagon skels required at runtime
++    install(FILES ${HTP_SKELS} TYPE LIB)
++endif()
+ 
+ if (CMAKE_SYSTEM_NAME MATCHES Windows AND GGML_HEXAGON_HTP_CERT)
+     file(TO_CMAKE_PATH "$ENV{WINDOWS_SDK_BIN}/arm64"      WINSDK_BIN0_ARM64)

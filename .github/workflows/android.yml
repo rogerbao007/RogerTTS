@@ -1,0 +1,50 @@
+name: Android
+
+# Every push and pull request is built, tested and linted; the debug APK is kept as an
+# artifact for 14 days. No signing key is needed: builds without one use the runner's
+# debug key.
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    # The voice is compiled from source: Zyphra's runtime with its ggml and number reader
+    # is most of the time.
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # The version code counts commits, so the whole history is needed.
+          fetch-depth: 0
+          # Zyphra's runtime; its own submodules are fetched below, only the ggml and
+          # number reader it needs.
+          submodules: true
+
+      - name: Runtime's ggml and number reader
+        # Rust itself comes from the runner's rustup, at the version
+        # app/src/main/cpp/rust-toolchain.toml pins.
+        run: git -C third_party/zonos3 submodule update --init --depth 1 servers/ggml/ggml third_party/zyphra-textnorm
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: gradle/actions/setup-gradle@v5
+
+      - name: Test, lint and build
+        run: ./gradlew testDebugUnitTest lintDebug assembleDebug --stacktrace
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rogertts-debug-${{ github.sha }}
+          path: app/build/outputs/apk/debug/*.apk
+          retention-days: 14

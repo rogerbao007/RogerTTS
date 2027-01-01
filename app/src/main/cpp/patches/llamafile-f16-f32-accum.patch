@@ -1,0 +1,33 @@
+F16 weights through the block kernels, with F32 activations and F32 accumulation.
+The codec holds its matmul weights at their native F16 width (patches/zac/zac-cpu-wtype-f16.patch),
+but on an ARM CPU with fp16 vector arithmetic the F16 branch of llamafile's sgemm only accepts F16
+activations, so F16 weights with F32 activations answered false and fell back to one dot product
+at a time. This adds the missing combination: the same tinyBLAS shape the plain NEON branch uses,
+so the products are accumulated in F32 and the narrower weights halve the bytes read.
+
+diff --git a/src/ggml-cpu/llamafile/sgemm.cpp b/src/ggml-cpu/llamafile/sgemm.cpp
+--- a/src/ggml-cpu/llamafile/sgemm.cpp
++++ b/src/ggml-cpu/llamafile/sgemm.cpp
+@@ -4063,9 +4063,20 @@ bool llamafile_sgemm(const struct ggml_compute_params * params, int64_t m, int64
+             return tb.matmul(m, n);
+         }
+ #elif defined(__ARM_FEATURE_FP16_VECTOR_ARITHMETIC) && !defined(_MSC_VER)
+-        if (n < 8)
+-            return false;
++        if (Btype == GGML_TYPE_F32) {
++            // F16 weights, F32 activations, F32 accumulation: the same product shape as the
++            // plain NEON branch below. Without it this fp16-capable ARM branch answers false
++            // for the codec's F16 weights, and those matmuls fall back to one dot product at a
++            // time -- the exact cost the block kernels were restored to avoid.
++            tinyBLAS<4, float32x4_t, float32x4_t, ggml_fp16_t, float, float> tb{ params,
++                k, (const ggml_fp16_t *)A, lda,
++                (const float *)B, ldb,
++                (float *)C, ldc};
++            return tb.matmul(m, n);
++        }
+         if (Btype == GGML_TYPE_F16) {
++            if (n < 8)
++                return false;
+             tinyBLAS<8, float16x8_t, float16x8_t, ggml_fp16_t, ggml_fp16_t, float> tb{ params,
+                 k, (const ggml_fp16_t *)A, lda,
+                 (const ggml_fp16_t *)B, ldb,

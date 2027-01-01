@@ -1,0 +1,111 @@
+package app.rogertts.speech
+
+import app.rogertts.voice.Language
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SpeechTextTest {
+
+    @Test
+    fun `the seed depends on voice, language and text and nothing else`() {
+        val a = seedOf("zh_male_1", Language.ZH, "你好。")
+        assertEquals(a, seedOf("zh_male_1", Language.ZH, "你好。"))
+        assertNotEquals(a, seedOf("zh_female_1", Language.ZH, "你好。"))
+        assertNotEquals(a, seedOf("zh_male_1", Language.EN, "你好。"))
+        assertNotEquals(a, seedOf("zh_male_1", Language.ZH, "你好！"))
+        assertTrue(a >= 0)
+    }
+
+    @Test
+    fun `short sentences are spoken whole`() {
+        assertEquals(listOf("今天天气很好，我们去公园吧。"), speechPieces("今天天气很好，我们去公园吧。"))
+    }
+
+    @Test
+    fun `long sentences split at clause marks and lose nothing`() {
+        val clause = "这是一个相当长的分句用来测试切分逻辑是否正常工作，"
+        val text = clause.repeat(14) + "最后结束。"
+        val pieces = speechPieces(text)
+        assertTrue(pieces.size > 1)
+        assertEquals(text, pieces.joinToString(""))
+        pieces.dropLast(1).forEach { assertTrue(it.endsWith("，")) }
+        pieces.forEach { assertTrue(units(it) <= 160) }
+    }
+
+    @Test
+    fun `a short last piece rides with the one before`() {
+        val clause = "这是一个相当长的分句用来测试切分逻辑是否正常工作，"
+        val text = clause.repeat(7) + "完了。"
+        val pieces = speechPieces(text)
+        assertEquals(text, pieces.joinToString(""))
+        pieces.forEach { assertTrue("$it", units(it) >= 40) }
+    }
+
+    @Test
+    fun `a long passage splits at sentence ends`() {
+        val sentence = "这是一句话没有逗号用来测试句子末尾的切分是否正常工作。"
+        val text = sentence.repeat(10)
+        val pieces = speechPieces(text, 60)
+        assertTrue(pieces.size > 1)
+        assertEquals(text, pieces.joinToString(""))
+        pieces.dropLast(1).forEach { assertTrue("$it", it.endsWith("。")) }
+        pieces.forEach { assertTrue("$it", units(it) <= 60) }
+    }
+
+    @Test
+    fun `a clause without punctuation is cut where the length runs out`() {
+        val text = "字".repeat(500)
+        val pieces = speechPieces(text, 200)
+        assertEquals(text, pieces.joinToString(""))
+        assertEquals(listOf(200, 200, 100), pieces.map { it.length })
+        pieces.forEach { assertTrue("$it", units(it) <= 200) }
+    }
+
+    @Test
+    fun `a paragraph ending without punctuation still gets a pause`() {
+        assertEquals("第一章。他来了。", cleanForTts("第一章\n他来了。"))
+        assertEquals("Chapter One. He came.", cleanForTts("Chapter One\nHe came."))
+        assertEquals("他走了。她来了。", cleanForTts("他走了。\n她来了。"))
+        assertEquals("第一章。", cleanForTts("第一章"))
+    }
+
+    @Test
+    fun `units weigh a latin word like four characters`() {
+        assertEquals(3, units("你好吗？"))
+        assertEquals(8, units("hello world"))
+        assertEquals(6, units("我爱 Kotlin"))
+    }
+
+    @Test
+    fun `a runaway is cut to seconds, ordinary speech is never cut`() {
+        // "（1779）" once ran to 40 s; the model makes 15 frames a second.
+        assertTrue(maxFrames("（1779）") / 15.0 < 5)
+        // A full piece read slowly, at about three characters a second, still fits.
+        val piece = "这".repeat(160)
+        assertTrue(maxFrames(piece) / 15.0 > 160 / 3.0)
+    }
+
+    @Test
+    fun `punctuation reaches the voice as the book has it`() {
+        // Dashes, ellipses, quotes and brackets are where the model pauses or changes voice.
+        assertEquals("他说——我不去……", cleanForTts("他说——我不去……"))
+        assertEquals("他说：“你好。”（笑）", cleanForTts("他说：“你好。”（笑）"))
+        assertEquals("真的吗？？？", cleanForTts("真的吗？？？"))
+        assertEquals("\"Well—\" she said.", cleanForTts("\"Well—\" she said."))
+    }
+
+    @Test
+    fun `layout spaces go next to Chinese, word spaces stay`() {
+        assertEquals("押花。——大概。", cleanForTts("押花。 ——大概。"))
+        assertEquals("他说……好。", cleanForTts("他说 …… 好。"))
+        assertEquals("“Yes,” she said. “No.”", cleanForTts("“Yes,” she said. “No.”"))
+        assertEquals("a — b.", cleanForTts("a — b."))
+    }
+
+    @Test
+    fun `a link is not words`() {
+        assertEquals("见网站。", cleanForTts("见 https://example.com/x?y=1 网站。"))
+    }
+}

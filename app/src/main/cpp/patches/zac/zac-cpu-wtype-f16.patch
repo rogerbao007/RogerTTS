@@ -1,0 +1,23 @@
+The codec's matmul weights stay F16 on the CPU path too.
+The gguf stores them as F16 already, so loading them as F16 is a bit-for-bit copy, not a new
+quantisation; F32 was there for Accelerate's sgemm on macOS and, on a phone, held 286 MB of the
+codec's 737 MB at double width. The NPU path (a GPU-type device) already loaded them as F16, so
+this only changes the CPU path and leaves both paths holding the same bytes. Pair with
+patches/llamafile-f16-f32-accum.patch, without which the narrower weights lose their block kernel.
+
+diff --git a/servers/ggml/src/zac.cpp b/servers/ggml/src/zac.cpp
+--- a/servers/ggml/src/zac.cpp
++++ b/servers/ggml/src/zac.cpp
+@@ -223,7 +223,11 @@ bool zac_load(zac_model & m, const char * path, bool use_gpu) {
+                 DW,
+                 MAT,
+                 HOST };
+-    const ggml_type wtype = m.is_gpu ? GGML_TYPE_F16 : GGML_TYPE_F32;
++    // The gguf already stores the MAT weights as F16, so this is a copy rather than a new
++    // quantisation. F32 was for Accelerate's sgemm on macOS; on a phone it spends 286 MB of
++    // the codec's 737 MB holding the same values at double width. The NPU path is a GPU-type
++    // device and already loaded F16, so only the CPU path changes here.
++    const ggml_type wtype = GGML_TYPE_F16;
+     ggml_context * ctx_w = ggml_init({(size_t) (gguf_get_n_tensors(gguf) + 1) * ggml_tensor_overhead(), nullptr, true});
+     struct Load {
+         ggml_tensor *src, *dst;

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Where the system's "Text-to-speech output" page opens for this engine: our own settings. -->
+<tts-engine xmlns:android="http://schemas.android.com/apk/res/android"
+    android:settingsActivity="app.rogertts.MainActivity" />

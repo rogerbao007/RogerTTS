@@ -1,0 +1,5 @@
+[submodule "third_party/zonos3"]
+	path = third_party/zonos3
+	url = https://github.com/Zyphra/ZONOS3-Mini.git
+	shallow = true
+	ignore = dirty
