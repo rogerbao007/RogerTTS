@@ -16,7 +16,7 @@ Android 原生应用（Kotlin + Jetpack Compose）</p>
   <img alt="Offline TTS" src="https://img.shields.io/badge/TTS-Offline-4CAF50?style=for-the-badge" />
 </p>
 
-<p><a href="#rogertts-优势">为什么</a> · <a href="#特色">特色</a> · <a href="#怎么用">怎么用</a> · <a href="#开发与构建">开发</a> · <a href="#常见问题">常见问题</a></p>
+<p><a href="#rogertts-优势">为什么</a> · <a href="#特色">特色</a> · <a href="#界面">界面</a> · <a href="#怎么用">怎么用</a> · <a href="#开发与构建">开发</a> · <a href="#常见问题">常见问题</a></p>
 
 <p><img src="assets/readme/hero-screens.webp" width="100%" alt="RogerTTS 实拍界面：主设置页、音色选择、朗读效果" /></p>
 
@@ -65,6 +65,14 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 
 - 设置页「高级」：把本机信息、最近朗读记录、应用日志拼成一段文本，一键复制发给开发者；
 - 「运行状态」卡片：NPU 程序代号、最近一次合成实际跑在 NPU 还是 CPU、CPU 步进与编解码耗时、内存占用、模型文件大小。
+
+## 界面
+
+- iOS 风格设置页：浅色 / 深色跟随系统（`IosTheme.kt` 的 systemBlue 令牌），分组卡片列表 + 发丝线分隔；
+- 主设置页：系统语音设置入口、朗读模型、中文 / 英文默认音色、朗读效果、NPU 开关、后台运行、试听文本、音色包、朗读记录、高级；
+- 音色页：搜索、试听、多选删除，导入 / 导出 MultiTTS 格式音色包；
+- 朗读效果页：语速、音调、句长限制、英文用英文音色、随机变化、括号 / emoji 过滤、朗读后保持模型；
+- NPU 卡片带像素块状利用率图；高级页可把调试日志一键复制到剪贴板。
 
 ## 怎么用
 
