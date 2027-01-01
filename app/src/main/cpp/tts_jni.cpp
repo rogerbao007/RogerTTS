@@ -46,7 +46,6 @@
 #include "zac.h"
 #include "zonos3-laci.h"
 #include "zonos3-sampler.h"
-#include "zonos3-short-text.h"
 #include "zonos3.h"
 #include "zyphra_textnorm.h"
 
@@ -144,9 +143,13 @@ struct Engine {
     zonos3_batch_ctx  bc;
     int               bc_cap = 0;    // prompt+frame rows the context is sized for; 0 = none
     int               bc_probe = 0;  // text width its decode graphs were built for
+    int               bc_slots = 0;  // slots it was built with: 2 while a CFG twin is in use
     // Voice embeddings by file path (P10): every clause of a paragraph re-read the same .npy.
     // A map, not a vector: the pointers stay put while a passage is speaking.
     std::map<std::string, std::vector<float>> speakers;
+    // Reference codes (.npy int32 [T,10]) by file path, kept the same way: a voice in
+    // reference mode re-reads the same codes for every clause of a paragraph.
+    std::map<std::string, std::vector<int32_t>> codes;
     // The condition rows are the same for every passage, so they are worked out once (P10).
     std::vector<int32_t> cond_buckets;
     bool              cond_ready = false;
@@ -261,21 +264,24 @@ void fit_threads(Engine & engine) {
 // The capacity is compared in the runtime's own units (zonos3_batch_init rounds the KV
 // window up to 256 rows), so two passages of 300 and 400 rows share one context instead of
 // rebuilding it for a difference the allocator does not see.
-bool ensure_batch(Engine & engine, int need_cap, int text_len) {
+bool ensure_batch(Engine & engine, int need_cap, int slots, int text_len) {
     const int cap = ((need_cap + 255) / 256) * 256;
     const int probe = text_len > 0 ? std::min(std::max(text_len, PROBE_CAP), cap) : 0;
-    const bool fits = engine.bc_cap >= cap && engine.bc_probe >= probe && (engine.bc_probe > 0) == (probe > 0);
+    const bool fits = engine.bc_cap >= cap && engine.bc_probe >= probe && (engine.bc_probe > 0) == (probe > 0) &&
+                      engine.bc_slots == slots;
     if (fits) return true;
     zonos3_batch_features features;
     features.probe_max_text = probe;
-    if (!zonos3_batch_init(engine.bc, engine.model, 1, need_cap, {}, features)) {
+    if (!zonos3_batch_init(engine.bc, engine.model, slots, need_cap, {}, features)) {
         zonos3_batch_free(engine.bc);
         engine.bc_cap = 0;
         engine.bc_probe = 0;
+        engine.bc_slots = 0;
         return false;
     }
     engine.bc_cap = cap;
     engine.bc_probe = probe;
+    engine.bc_slots = slots;
     return true;
 }
 
@@ -294,6 +300,47 @@ const std::vector<float> * speaker_for(Engine & engine, const std::string & path
     // A handful of voices is all anyone uses; drop the lot rather than track how old each is.
     if (engine.speakers.size() >= 8) engine.speakers.clear();
     return &engine.speakers.emplace(path, std::move(speaker)).first->second;
+}
+
+// The reference clip's ZAC-1 codes (.npy int32 [T,10]) for this path, parsed once and kept
+// like the speaker embeddings. Frames past the runtime's reference limit are dropped, as
+// the server does (keep_reference_prefix); any code outside the codebook rejects the file.
+const std::vector<int32_t> * codes_for(Engine & engine, const std::string & path) {
+    const auto found = engine.codes.find(path);
+    if (found != engine.codes.end()) return &found->second;
+    FILE * f = fopen(path.c_str(), "rb");
+    if (f == nullptr) {
+        LOGW("codes %s: cannot open", path.c_str());
+        return nullptr;
+    }
+    std::vector<uint8_t> bytes;
+    uint8_t buf[1 << 16];
+    for (size_t got; (got = fread(buf, 1, sizeof buf, f)) > 0;) bytes.insert(bytes.end(), buf, buf + got);
+    fclose(f);
+    npy::Array arr;
+    std::string err;
+    if (!npy::parse(bytes.data(), bytes.size(), arr, err)) {
+        LOGW("codes %s: %s", path.c_str(), err.c_str());
+        return nullptr;
+    }
+    const int ncb = static_cast<int>(engine.model.hp.n_codebooks);
+    if (arr.shape.size() != 2 || arr.shape[1] != ncb || arr.shape[0] < 1) {
+        LOGW("codes %s: expected [T,%d] codes", path.c_str(), ncb);
+        return nullptr;
+    }
+    const int64_t frames = std::min<int64_t>(arr.shape[0], zonos3_generation().reference_max_frames);
+    const double vocab = static_cast<double>(engine.model.hp.codebook_size);
+    std::vector<int32_t> codes(static_cast<size_t>(frames) * ncb);
+    for (size_t i = 0; i < codes.size(); ++i) {
+        const double v = arr.data[i];
+        if (!(v >= 0 && v < vocab)) {
+            LOGW("codes %s: code %g out of range", path.c_str(), v);
+            return nullptr;
+        }
+        codes[i] = static_cast<int32_t>(v);
+    }
+    if (engine.codes.size() >= 8) engine.codes.clear();
+    return &engine.codes.emplace(path, std::move(codes)).first->second;
 }
 
 // The codec's big matrix products suit a Snapdragon's NPU: a third of the CPU's time, and a
@@ -402,64 +449,44 @@ struct Speech {
         window = std::min(window * 2, MAX_WINDOW);
     }
 
-    // Whether frame `f` carries no voice, by the checkpoint's own codes-only silence classifier
-    // (the one the runtime ships for cutting a short text before its filler, short_text.json):
-    // a frame it calls silent has no sound in it, which is what makes it safe to cut there.
-    bool silent(int f) const {
-        const int height = static_cast<int>(rows.size()) / ncb;
-        if (f < 0 || f + ncb > height) return false;
-        // The registry parses the embedded short_text.json; a malformed one must not throw out of
-        // a JNI call, it just means no frame is called silent.
-        const zonos3_short::Registry * reg = nullptr;
-        try {
-            reg = &zonos3_short::registry();
-        } catch (const std::exception &) {
-            return false;
+    // Where the speech really ends, on the audio's own energy: the model does not always stop
+    // talking when the text is read, it echoes the last word or adds a syllable of its own
+    // (short phrases: "英国人？" says 2 more). The runtime's codes-only silence classifier
+    // (short_text.json) is trained for another codec than this MR-iSTFT decoder and calls real
+    // pauses speech, so it cannot find the pause. Decode first, then: from where the reading
+    // reached the end of the text (`done_row`, a stream row; -1 when unknown), the first pause
+    // of two silent frames (0.13 s) followed by speech is a run-on: cut at the pause, keep the
+    // run-on out. A take that goes quiet to the end is left as it was.
+    void trim(std::vector<float> & audio, int f0, int limit, int done_row) const {
+        if (done_row < 0 || limit <= done_row || audio.empty()) return;
+        const int spf = zac_samples_per_frame(zac);
+        const int n = static_cast<int>(audio.size()) / spf;
+        if (n <= 0) return;
+        std::vector<float> rms(n);
+        float peak = 0;
+        for (int i = 0; i < n; ++i) {
+            double s = 0;
+            const float * p = audio.data() + static_cast<size_t>(i) * spf;
+            for (int j = 0; j < spf; ++j) s += static_cast<double>(p[j]) * p[j];
+            rms[i] = static_cast<float>(std::sqrt(s / spf)) * out.gain;
+            peak = std::max(peak, rms[i]);
         }
-        // The classifier is per checkpoint (one weight per code); a backbone with other codebooks
-        // than the registry describes is not one it can read, so no frame is called silent.
-        if (reg->weights.empty() || ncb != reg->n_codebooks || reg->codebook_size <= 0 ||
-            static_cast<int64_t>(reg->weights.size()) != static_cast<int64_t>(reg->n_codebooks) * reg->codebook_size) {
-            return false;
-        }
-        int64_t score = 0;
-        for (int k = 0; k < ncb; ++k) {
-            const int32_t code = rows[static_cast<size_t>(f + k) * ncb + k];
-            if (code < 0 || code >= reg->codebook_size) return false;
-            score += reg->weights[static_cast<size_t>(k) * reg->codebook_size + code];
-        }
-        return score > reg->threshold;
-    }
-
-    // Where the speech really ends, given where LACI says the text was read (`done_row`, a
-    // stream row; -1 when the reading position never got that far or cannot be trusted).
-    //
-    // The model does not always stop talking when the text is read: it echoes the last word or
-    // adds a syllable of its own, and those rows reach the audio because a take stops at the
-    // model's own stop frame, or a second after the text when it never stops at all. The last
-    // word's own tail is one continuous sound with no silence inside it, so speech that
-    // resumes after a real pause was never in the text: cut there. The cut is at a frame the
-    // checkpoint's silence classifier calls silent, never inside sound, so the last
-    // syllable's tail stays untouched; a take that goes quiet and ends by itself is left as
-    // it was.
-    int tail(int end, int done_row) const {
-        if (done_row < 0 || end <= done_row) return end;
-        const int top = std::min(end, static_cast<int>(rows.size()) / ncb - ncb + 1);
+        const float thr = std::max(peak * 0.08f, 0.01f);
+        const auto silent = [&](int f) { return f >= f0 && f < f0 + n && rms[f - f0] < thr; };
         int quiet = -1;
-        for (int f = done_row; f < top; ++f) {
-            if (silent(f)) { quiet = f; break; }
+        for (int f = std::max(f0, done_row); f < limit - 1; ++f) {
+            if (silent(f) && silent(f + 1)) { quiet = f; break; }
         }
-        // A pause is two silent frames (0.13 s): one quiet frame inside a word is a stop
-        // consonant's closure, which is ordinary speech and not the end of it.
-        if (quiet < 0 || quiet + 1 >= top || !silent(quiet + 1)) return end;
+        if (quiet < 0) return;
         int spoken = -1;
-        for (int f = quiet + 2; f < top; ++f) {
+        for (int f = quiet + 2; f < limit; ++f) {
             if (!silent(f)) { spoken = f; break; }
         }
-        if (spoken < 0) return end;  // silence to the end: the take went quiet by itself
+        if (spoken < 0) return;  // silence to the end: the take went quiet by itself
         // Keep the pause the model left before the run-on, but no longer than a sentence
         // pause, and never the run-on itself.
-        return std::min(std::min(quiet + TAIL_SILENCE, spoken), end);
+        const int cut = std::min(std::min(quiet + TAIL_SILENCE, spoken), limit);
+        if (cut < limit) audio.resize(static_cast<size_t>(cut - f0) * spf);
     }
 
     // The rest of the speech up to frame `end` (-1: wherever the rows stop), then the
@@ -469,12 +496,14 @@ struct Speech {
         const int height = static_cast<int>(rows.size()) / ncb;
         if (end < 0) end = eos >= 0 ? eos : height;
         else if (eos >= 0) end = std::min(end, eos);  // the model's stop, whoever asked for more
-        const int last = std::min(tail(end, done_row), height - ncb + 1);
+        const int limit = std::min(end, height - ncb + 1);
+        const int f0 = static_cast<int>(stream.n_done);
         pcm.clear();
-        if (failed || (last > stream.n_done && !zac_stream_decode(zac, stream, rows.data(), height, last, pcm)) ||
+        if (failed || (limit > f0 && !zac_stream_decode(zac, stream, rows.data(), height, limit, pcm)) ||
             !zac_stream_flush(zac, stream, pcm)) {
             return false;
         }
+        trim(pcm, f0, limit, done_row);
         out.emit(pcm);
         return true;
     }
@@ -493,6 +522,15 @@ struct Take {
     // zonos3_batch_slot_prefill wipes the slot's own cache state.
     zonos3_batch_ctx &                bc;
     zonos3_slot                       slot;
+    // Speaker CFG: a twin slot runs beside the conditional one on the prompt without its
+    // speaker rows; logits are mixed uncond + scale * (cond - uncond) before sampling, as
+    // zonos3_generate does. The server refuses LACI together with CFG, and so do we.
+    zonos3_prompt                     twin_prompt;
+    zonos3_slot                       twin_slot;
+    bool                              cfg = false;
+    float                             cfg_scale = 1.0f;
+    std::vector<float>                twin_logits;
+    std::vector<float>                guided;
     std::unique_ptr<zonos3_sampler>   sampler;
     std::unique_ptr<zonos3_laci::LaciSession> laci;  // null: unguarded
     zonos3_laci::ProbeControl         probe;
@@ -514,9 +552,14 @@ struct Take {
         if (mask) for (const auto & w : *mask) slot.probe.windows.push_back({w.head.layer, w.head.head, w.lo, w.hi});
     }
 
-    bool start(const zonos3_laci::LaciHeads * heads, int frames) {
+    bool start(const zonos3_laci::LaciHeads * heads, int frames, float scale) {
         const int ncb = static_cast<int>(model.hp.n_codebooks), W = ncb + 1;
         const int n0 = prompt.n_rows, P = prompt.prefill_frames;
+        const bool want_cfg = std::isfinite(scale) && scale > 0.0f && scale != 1.0f;
+        if (want_cfg && !zonos3_build_cfg_twin(model, prompt, twin_prompt)) {
+            LOGW("cfg twin: could not build the unconditional prompt");
+            return false;
+        }
         int text_start = -1, text_len = 0;
         if (heads && zonos3_locate_text_span(model, prompt.ids.data(), n0, text_start, text_len)) {
             for (const auto & h : heads->heads) slot.probe.heads.push_back({h.layer, h.head});
@@ -535,7 +578,7 @@ struct Take {
         }
         // Room for the prompt and every frame a take may make: a rollback re-fills the
         // prompt plus the kept rows and has only the rest of the budget left.
-        if (!ensure_batch(engine, n0 + frames, text_len)) return false;
+        if (!ensure_batch(engine, n0 + frames, want_cfg ? 2 : 1, text_len)) return false;
         slot.index = 0;
         slot.active = true;
         slot.n_past = n0;
@@ -545,6 +588,21 @@ struct Take {
         new_sampler(sampling.seed);
         logits.assign(static_cast<size_t>(model.hp.audio_vocab) * ncb, 0.0f);
         const std::vector<float> ids(prompt.ids.begin(), prompt.ids.end());
+        if (want_cfg) {
+            cfg = true;
+            cfg_scale = scale;
+            twin_slot = zonos3_slot{};
+            twin_slot.index = 1;
+            twin_slot.active = true;
+            twin_slot.n_past = twin_prompt.n_rows;
+            twin_slot.prefill = twin_prompt.prefill_frames;
+            twin_logits.assign(logits.size(), 0.0f);
+            guided.assign(logits.size(), 0.0f);
+            const std::vector<float> twin_ids(twin_prompt.ids.begin(), twin_prompt.ids.end());
+            return zonos3_batch_pair_prefill(bc, 0, ids.data(), n0, prompt.cond, logits.data(),
+                                             1, twin_ids.data(), twin_prompt.n_rows, twin_prompt.cond,
+                                             twin_logits.data());
+        }
         return zonos3_batch_slot_prefill(bc, 0, ids.data(), n0, prompt.cond, logits.data());
     }
 
@@ -612,8 +670,8 @@ Java_app_rogertts_speech_NativeTts_init(JNIEnv * env, jobject, jstring backbone,
 
 extern "C" JNIEXPORT jint JNICALL
 Java_app_rogertts_speech_NativeTts_synthesize(
-    JNIEnv * env, jobject, jlong handle, jstring text, jstring voice, jstring language, jlong seed, jint max_frames,
-    jint lead_frames, jobject sink) {
+    JNIEnv * env, jobject, jlong handle, jstring text, jstring voice, jstring codes, jstring language, jlong seed,
+    jint max_frames, jint lead_frames, jfloat cfg_scale, jobject sink) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (engine == nullptr) return STATUS_FAILED;
     engine->cancelled.store(false);
@@ -629,10 +687,23 @@ Java_app_rogertts_speech_NativeTts_synthesize(
     const std::string text_in = utf8(env, text);
 
     const std::string voice_path = utf8(env, voice);
-    const std::vector<float> * speaker = speaker_for(*engine, voice_path, model.hp.speaker_dim);
-    if (speaker == nullptr) return STATUS_FAILED;
+    const std::string codes_path = utf8(env, codes);
     zonos3_prompt_options options;
-    options.speaker_embedding = speaker->data();
+    // A voice in reference mode speaks from its clip's codes; everything else from the
+    // 192-value speaker embedding. A codes file that does not load falls back to the row.
+    if (!codes_path.empty()) {
+        const std::vector<int32_t> * ref = codes_for(*engine, codes_path);
+        if (ref != nullptr && !ref->empty()) {
+            options.reference_codes = ref->data();
+            options.reference_frames = static_cast<int>(ref->size() / model.hp.n_codebooks);
+        }
+    }
+    if (options.reference_codes == nullptr) {
+        const std::vector<float> * speaker = speaker_for(*engine, voice_path, model.hp.speaker_dim);
+        if (speaker == nullptr) return STATUS_FAILED;
+        options.speaker_embedding = speaker->data();
+    }
+    const bool cfg = std::isfinite(cfg_scale) && cfg_scale > 0.0f && cfg_scale != 1.0f;
     // The same rows for every passage: bucketed once per open model, not per clause.
     if (!engine->cond_ready) {
         engine->cond_buckets = condition_buckets(model);
@@ -675,7 +746,8 @@ Java_app_rogertts_speech_NativeTts_synthesize(
     Take take(*engine, prompt, sampling);
     {
         const double t0 = clock_ms();
-        const bool started_ok = take.start(engine->heads(language_code), frames);
+        // LACI is refused with speaker CFG (the server does the same), so the twin runs unguarded.
+        const bool started_ok = take.start(cfg ? nullptr : engine->heads(language_code), frames, cfg_scale);
         engine->last_backbone_ms += clock_ms() - t0;
         if (!started_ok) {
             LOGW("prefill failed");
@@ -696,11 +768,21 @@ Java_app_rogertts_speech_NativeTts_synthesize(
     // the last word, and may also say something that was never in the text (Speech::tail). The
     // row is an estimate (with few bins the last bin's share alone can call the text read early),
     // so it only opens the search: what decides the cut is the pause and the speech after it.
+    // First stream row at which the raw readout reached the end of the text. The detector's
+    // done_row commits late (its bins only count a token once the share is settled), and by
+    // then the pause right after the text can already be behind it - "马萨诸塞？" is read out
+    // by row 17, done_row says 26, and the pause sits at 21-24. The raw position is the
+    // earlier and truer opening point for Speech::trim; the detector's row stays as fallback.
+    int readout_done_row = -1;
     const auto reading_done = [&]() -> int {
         const auto * detector = laci ? laci->detector() : nullptr;
-        if (detector == nullptr || detector->counts().empty()) return -1;
-        const auto row = detector->done_row();
-        return row ? *row : -1;
+        int row = -1;
+        if (detector != nullptr && !detector->counts().empty()) {
+            const auto done = detector->done_row();
+            if (done) row = *done;
+        }
+        if (readout_done_row >= 0 && (row < 0 || readout_done_row < row)) return readout_done_row;
+        return row;
     };
     // How far the stream may be decoded while the take is still running: never past the text
     // being read, since that is where the sound may have to be cut. Until the reading position
@@ -725,11 +807,22 @@ Java_app_rogertts_speech_NativeTts_synthesize(
                 LOGW("LACI: %s", e.what());
                 return STATUS_FAILED;
             }
+            const auto * detector = laci->detector();
+            if (readout_done_row < 0 && detector != nullptr && detector->text_len > 0 &&
+                slot.readout.argmax >= detector->text_len - 1) {
+                readout_done_row = std::max(0, static_cast<int>(laci->stream().size()) - 1);
+            }
             take.set_windows(take.probe.mask);
         }
         sampled.clear();
+        const float * sample_logits = take.logits.data();
+        if (take.cfg) {
+            zonos3_cfg_mix(take.logits.data(), take.twin_logits.data(), take.cfg_scale, take.logits.size(),
+                           take.guided.data());
+            sample_logits = take.guided.data();
+        }
         if (laci) take.sampler->stop_bias = static_cast<float>(laci->stop_boost());
-        zonos3_slot_sample(model, slot, *take.sampler, take.logits.data(), sampled, take.max_frames, {});
+        zonos3_slot_sample(model, slot, *take.sampler, sample_logits, sampled, take.max_frames, {});
         if (laci) {
             std::optional<int> eos;  // in the attempt's own generated rows
             if (slot.eos_frame >= 0) eos = std::max(0, slot.eos_frame - laci->attempt_start());
@@ -776,11 +869,20 @@ Java_app_rogertts_speech_NativeTts_synthesize(
                 }
             }
             add_final(laci->drain());
+            readout_done_row = -1;  // the rows were rolled back: old row numbers no longer apply
             continue;  // the re-filled slot samples from its prefill logits first
         }
         {
             const double t0 = clock_ms();
-            const bool stepped = zonos3_batch_step(take.bc, {&slot});
+            bool stepped;
+            if (take.cfg) {
+                // Both branches receive the frame slot 0 sampled (zonos3_generate's rule).
+                take.twin_slot.next_ids = slot.next_ids;
+                take.twin_slot.done = slot.done;
+                stepped = zonos3_batch_step(take.bc, {&slot, &take.twin_slot});
+            } else {
+                stepped = zonos3_batch_step(take.bc, {&slot});
+            }
             engine->last_backbone_ms += clock_ms() - t0;
             if (!stepped) {
                 LOGW("decode step failed");
@@ -788,6 +890,9 @@ Java_app_rogertts_speech_NativeTts_synthesize(
             }
         }
         std::copy_n(zonos3_batch_slot_logits(take.bc, 0), take.logits.size(), take.logits.begin());
+        if (take.cfg) {
+            std::copy_n(zonos3_batch_slot_logits(take.bc, 1), take.twin_logits.size(), take.twin_logits.begin());
+        }
         take.readout_ready = slot.probe.enabled();
     }
     if (engine->cancelled.load() || (out.stopped && !env->ExceptionCheck())) return STATUS_CANCELLED;

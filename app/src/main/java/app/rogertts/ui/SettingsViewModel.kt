@@ -570,8 +570,8 @@ class SettingsViewModel @Inject constructor(
         val text = when {
             result == null -> context.getString(R.string.pack_import_fail, context.getString(R.string.pack_import_unreadable))
             result.error != null -> context.getString(R.string.pack_import_fail, result.error)
-            result.skippedOtherEngines > 0 ->
-                context.getString(R.string.pack_import_partial, result.added, result.skippedOtherEngines)
+            result.skipped > 0 ->
+                context.getString(R.string.pack_import_partial, result.added, result.skipped)
             else -> context.getString(R.string.pack_import_ok, result.added)
         }
         _state.update { it.copy(voices = list, message = text) }

@@ -131,7 +131,9 @@ class SpeechEngine @Inject constructor(
         try {
             val h = openLocked()
             val status = NativeTts.synthesize(
-                h, text, voice.embedding.path, language.code, seed, maxFrames(text), lead.frames, sink,
+                h, text, voice.embedding.path,
+                if (voice.usesCodes) voice.codes!!.path else "",
+                language.code, seed, maxFrames(text), lead.frames, voice.cfgScale, sink,
             )
             runCatching {
                 // One native call for what this piece cost. The dashboard numbers are published

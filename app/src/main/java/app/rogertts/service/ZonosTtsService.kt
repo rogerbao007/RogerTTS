@@ -375,7 +375,7 @@ class ZonosTtsService : TextToSpeechService() {
                         true
                     }
                 }
-                val seed = if (prefs.randomSeed) Random.nextLong() else seedOf(segVoice.id, segLang, seg)
+                val seed = (if (prefs.randomSeed) Random.nextLong() else seedOf(segVoice.id, segLang, seg)) + segVoice.seed
                 val ok = engine.synthesize(seg, segVoice, segLang, seed, lead, sink)
                 if (!ok) return false
             }

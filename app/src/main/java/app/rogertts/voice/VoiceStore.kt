@@ -15,9 +15,8 @@ import javax.inject.Singleton
 
 /**
  * The voices: the built-in eight (shipped as `assets/voices/<id>.npy`) plus any imported
- * from a voice pack. Everything lives in `filesDir/voice/` in the MultiTTS voice-pack
- * layout (see [VoicePack]); only our engine (`zonos3`) can actually speak, speakers of
- * other engines in an imported pack (Microsoft, bytedance, ...) are reported as skipped.
+ * from a voice pack. Everything lives in `filesDir/voice/` in the `rogertts/1` layout
+ * (see [VoicePack]); a MultiTTS-layout folder left by an older install is migrated once.
  */
 @Singleton
 class VoiceStore @Inject constructor(@param:ApplicationContext private val context: Context) {
@@ -61,23 +60,20 @@ class VoiceStore @Inject constructor(@param:ApplicationContext private val conte
 
     private fun ensureBuiltins() {
         root.mkdirs()
-        if (!File(root, "config.yaml").exists()) {
-            val dir = File(root, VoicePack.ENGINE)
-            dir.mkdirs()
-            for (b in BUILTINS) {
-                val target = File(dir, "${b.id}/voice.npy")
+        if (VoicePack.migrateLegacy(root, BUILTIN_IDS)) return
+        if (!File(root, "pack.json").exists()) {
+            val builtins = BUILTINS.map { b ->
+                val target = File(root, "voices/${b.id}/voice.npy")
                 target.parentFile?.mkdirs()
                 context.assets.open("voices/${b.id}.npy").use { input ->
                     target.outputStream().use { input.copyTo(it) }
                 }
+                TtsVoice(
+                    id = b.id, name = b.name, locale = b.locale, gender = b.gender, desc = b.desc,
+                    embedding = target, builtin = true,
+                )
             }
-            VoicePack.writeConfig(
-                root,
-                BUILTINS.map {
-                    VoicePack.SpeakerRow(code = it.id, name = it.name, locale = it.locale, gender = it.gender, desc = it.desc)
-                },
-            )
-            VoicePack.writeEngines(root)
+            VoicePack.writePack(root, builtins, "RogerTTS")
         }
     }
 
@@ -89,7 +85,8 @@ class VoiceStore @Inject constructor(@param:ApplicationContext private val conte
         return result
     }
 
-    fun exportZip(out: OutputStream, selected: List<TtsVoice>) = VoicePack.exportZip(out, selected)
+    fun exportZip(out: OutputStream, selected: List<TtsVoice>) =
+        VoicePack.exportZip(out, selected, VoicePack.packName(root))
 
     /** Deletes one imported voice and its config row: file IO, so call it on a background thread. */
     fun delete(voice: TtsVoice): Boolean {

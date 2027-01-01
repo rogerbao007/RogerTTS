@@ -49,18 +49,22 @@ internal object NativeTts {
 
     /**
      * Blocks until the passage is spoken, cancelled or failed. [voice] is a speaker
-     * embedding file (.npy), [language] "zh" or "en" (how digits and symbols are read
-     * out), [maxFrames] the cap in the model's 15 Hz frames, [leadFrames] the silence
-     * the passage opens with ([Lead]).
+     * embedding file (.npy) used when [codes] is empty; [codes] is a reference-mode
+     * `codes.npy` (int32 [frames, 10], empty = none), [language] "zh" or "en" (how digits
+     * and symbols are read out), [maxFrames] the cap in the model's 15 Hz frames,
+     * [leadFrames] the silence the passage opens with ([Lead]), [cfgScale] the speaker-CFG
+     * strength (1 = off, the twin slot is only allocated when it is not 1).
      */
     external fun synthesize(
         handle: Long,
         text: String,
         voice: String,
+        codes: String,
         language: String,
         seed: Long,
         maxFrames: Int,
         leadFrames: Int,
+        cfgScale: Float,
         sink: PcmSink,
     ): Int
 

@@ -19,10 +19,14 @@
   16 位单声道 44.1 kHz PCM 经 `SynthesisCallback` 流式回传；语速 = 调用方 speechRate × 设置页语速，
   用 Sonic（`sonic/Sonic.java`）做变速不变调。请求停止用 `onStop` → `engine.cancel()`。
   合成完 60 秒空闲释放模型内存。
-- `voice/VoiceStore.kt`：音色都在 `filesDir/voice/`，布局与 MultiTTS 音色包一致——
-  `config.yaml`（引擎→发音人列表）、`engines.yaml`、`<engine>/<code>/voice.npy`（896 字节声纹）、
-  `<engine>/avatar/<code>.png`。内置 8 个音色来自 `assets/voices/<id>.npy`。
-  导入 zip 只收有 `voice.npy` 的发音人（我们只支持 `zonos3` 引擎），其余跳过并报数；导出同理。
+- `voice/VoiceStore.kt`：音色都在 `filesDir/voice/`，`rogertts/1` 音色包布局——
+  `pack.json`（音色清单：name/locale/gender/desc，可选 mode/cfgScale/seed）、
+  `voices/<id>/voice.npy`（896 字节声纹）、`voices/<id>/codes.npy`（参考音频 ZAC-1 代码，int32 [帧,10]，可选）、
+  `avatars/<id>.png`（可选）。内置 8 个音色来自 `assets/voices/<id>.npy`。
+  旧版 MultiTTS 布局（`config.yaml` + `zonos3/<code>/voice.npy`）在首次启动时由
+  `VoicePack.migrateLegacy` 迁移一次，之后不再支持导入；导入 zip 只收带 `voice.npy` 的音色，其余跳过并报数。
+  每个音色可选：`mode=reference` 用 codes 说话（否则用声纹）、`cfgScale` 说话人 CFG 强度（≠1 时
+  JNI 开第二路无条件对照分支，LACI 关闭）、`seed` 采样种子偏移。
 - `voice/Prefs.kt`：默认音色、语速百分比、句长、音调、随机种子、英文混读、括号/emoji 过滤、
   保持模型、后台朗读、调试日志、NPU 偏好。
 - `model/ModelStore.kt`：用系统 DownloadManager 下 ZONOS3-Mini 模型（两个 gguf，约 1.1 GB），

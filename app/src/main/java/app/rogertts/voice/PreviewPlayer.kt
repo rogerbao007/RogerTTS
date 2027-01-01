@@ -53,7 +53,7 @@ class PreviewPlayer @Inject constructor(
                 val speed = Speed(prefs.speedPercent / 100f, prefs.pitchPercent / 100f, NativeTts.SAMPLE_RATE)
                 val pieces = speechPieces(clean, prefs.maxSentenceLength)
                 for ((index, piece) in pieces.withIndex()) {
-                    val seed = if (prefs.randomSeed) Random.nextLong() else seedOf(voice.id, voice.language, piece)
+                    val seed = (if (prefs.randomSeed) Random.nextLong() else seedOf(voice.id, voice.language, piece)) + voice.seed
                     val lead = if (index == 0) Lead.SENTENCE else Lead.NONE
                     val ok = engine.synthesize(piece, voice, voice.language, seed, lead) { pcm, n ->
                         speed.feed(pcm, n, ::emit)

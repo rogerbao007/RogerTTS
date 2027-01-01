@@ -28,7 +28,7 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 
 1. **系统级**——安装并在系统「文字转语音输出」里选成本应用之后，任意 App 点「朗读」都由它来发声；
 2. **离线**——模型下载一次（约 1.1 GB）之后，合成全部在手机本地完成，不联网、不经过任何服务器；
-3. **可调**——8 个内置音色、支持导入 MultiTTS 格式的音色包，语速、音调、句长、英文混读都能按需调；
+3. **可调**——8 个内置音色、支持导入 / 导出音色包（zip），每个音色可以带参考音频代码、专属 CFG 与种子参数，语速、音调、句长、英文混读都能按需调；
 4. **能用上 NPU**——高通的 Hexagon NPU 可以跑声码器，速度更快也更省电；芯片不支持或开启失败时自动退回 CPU。
 
 ## 特色
@@ -44,8 +44,19 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 ### 音色
 
 - 内置 8 个音色：中文男声 2 个、中文女声 2 个、英文男声 2 个、英文女声 2 个；
-- 音色包（zip）布局与 MultiTTS 一致：`config.yaml`、`engines.yaml`、`<engine>/<code>/voice.npy`、头像可选；
-  导入时只收 `zonos3` 引擎下带 `voice.npy` 的发音人，其余跳过并报数；
+- 音色包（zip，`rogertts/1` 格式）布局：
+  ```
+  pack.json                     音色清单（名字、语言、性别、描述，以及可选的 mode / cfgScale / seed）
+  voices/<id>/voice.npy         192 维说话人声纹（必填，896 字节）
+  voices/<id>/codes.npy         参考音频的 ZAC-1 代码（int32 [帧, 10]，可选）
+  avatars/<id>.png              头像（可选）
+  ```
+  - 每个音色默认用声纹说话（`embedding` 模式）；`pack.json` 里把 `mode` 写成 `reference` 且带有
+    `codes.npy` 时改用参考音频代码说话，和 ZONOS3 官方音色的做法一致；
+  - `cfgScale`（默认 1 = 关闭）是该音色的说话人 CFG 强度：开启后模型额外跑一遍去掉说话人条件的
+    对照分支，按 `uncond + scale × (cond − uncond)` 混合后再采样（更贴近音色，速度约减半，此时不启用 LACI 纠错）；
+  - `seed`（默认 0）叠加到该音色的采样种子上，可用来换一种读法；
+  - 导入时只收 `pack.json` 里列出的、带 `voice.npy` 的音色，其余文件跳过并报数；导出的包就是上面的布局；
 - 支持搜索、试听、设为默认；多选 / 全选 / 批量删除（删除前有确认）。
 
 ### 文本处理
@@ -70,7 +81,7 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 
 - iOS 风格设置页：浅色 / 深色跟随系统（`IosTheme.kt` 的 systemBlue 令牌），分组卡片列表 + 发丝线分隔；
 - 主设置页：系统语音设置入口、朗读模型、中文 / 英文默认音色、朗读效果、NPU 加速、后台运行、试听文本、音色包、朗读记录、高级、关于；
-- 音色页：搜索、试听、多选删除；音色包页：导入 / 导出 MultiTTS 格式音色包；
+- 音色页：搜索、试听、多选删除；音色包页：导入 / 导出 `rogertts/1` 格式音色包；
 - 朗读效果页：语速、音调、句长限制、英文用英文音色、随机变化、括号 / emoji 过滤、朗读后保持模型；
 - NPU 页：开关、运行状态卡片、像素块状利用率图；高级页可把调试日志一键复制到剪贴板。
 
@@ -106,11 +117,11 @@ sdk.dir=/path/to/android-sdk
 EOF
 
 ./gradlew :app:assembleDebug        # 产物：app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:testDebugUnitTest    # 33 个 JVM 单元测试，不依赖设备
+./gradlew :app:testDebugUnitTest    # 34 个 JVM 单元测试，不依赖设备
 ./gradlew :app:lintDebug
 ```
 
-- **版本号**：`versionCode` 取 `git rev-list --count HEAD`，`versionName` 为 `1.0.0 (<commit>)`，
+- **版本号**：`versionCode` 取 `git rev-list --count HEAD`，`versionName` 为 `1.1.0 (<commit>)`，
   设置页「关于」里能看到，不用手改版本号。
 - **签名**：`local.properties` 或环境变量里给 `ROGERTTS_KEYSTORE`、`ROGERTTS_KEYSTORE_PASSWORD`、
   `ROGERTTS_KEY_ALIAS`、`ROGERTTS_KEY_PASSWORD` 就用这把钥匙签 debug 和 release；不给就用本机默认 debug 钥匙。
@@ -127,7 +138,7 @@ EOF
 | `…/device/` | 设备能力：`DeviceProfile`（CPU 特性与线程数）、`Npu`、`Diag`（调试报告） |
 | `…/service/` | `ZonosTtsService`（`TextToSpeechService` 实现）、`CheckVoiceDataActivity`、`GetSampleTextActivity`、`TtsLog` |
 | `…/ui/` | `SettingsScreen`、`SettingsViewModel`、`IosTheme`、`IosComponents` |
-| `…/util/` | `Hash`、`SystemDownload`、`Failure`（错误码） |
+| `…/util/` | `Hash`、`Json`（音色包清单读写）、`SystemDownload`、`Failure`（错误码） |
 | `app/src/main/java/sonic/` | 第三方变速变调库（Apache 2.0） |
 | `app/src/main/cpp/` | 原生库 `librogertts_tts.so`：`tts_jni.cpp`、`CMakeLists.txt`、`patches/` |
 | `app/src/main/jniLibs/arm64-v8a/` | 预编译 NPU 声码器程序 `libggml-htp-voice-v{73,75,79,81}.so` |
@@ -163,7 +174,10 @@ EOF
 芯片没有对应程序、或 NPU 打开失败时会自动回退 CPU，设置页会如实显示「实际运行在」。
 
 **为什么有的音色包导入后少了很多音色？**  
-只支持 `zonos3` 引擎下带 `voice.npy` 的发音人；其他引擎（微软、字节等）的发音人会跳过，导入结果会报数。
+音色包只认 `rogertts/1` 格式（`pack.json` + `voices/<id>/voice.npy`）：清单里没有的文件、缺少 `voice.npy` 的条目都会跳过，导入结果会报数。旧的 MultiTTS 格式（`config.yaml`）不再支持导入，但旧版本装过的话会在首次启动时自动迁移成新布局。
+
+**为什么开启 CFG 后合成变慢了？**  
+CFG 要同时跑「带说话人条件」和「去掉说话人条件」两路，每帧多一遍主干计算，速度约减半；它只在音色包里该音色写了 `cfgScale ≠ 1` 时启用，默认关闭。
 
 ## 声明与许可
 

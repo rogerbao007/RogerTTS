@@ -44,7 +44,7 @@
     <string name="pack_import">Import voice pack</string>
     <string name="pack_export">Export current voices</string>
     <string name="pack_import_ok">Imported %1$d voice(s)</string>
-    <string name="pack_import_partial">Imported %1$d voice(s), skipped %2$d for unsupported engines</string>
+    <string name="pack_import_partial">Imported %1$d voice(s), skipped %2$d unrecognized file(s)</string>
     <string name="pack_import_fail">Import failed: %1$s</string>
     <string name="pack_import_unreadable">Could not read the file</string>
     <string name="pack_export_ok">Exported %1$d voice(s)</string>

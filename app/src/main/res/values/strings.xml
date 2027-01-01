@@ -44,7 +44,7 @@
     <string name="pack_import">导入音色包</string>
     <string name="pack_export">导出当前音色</string>
     <string name="pack_import_ok">导入了 %1$d 个音色</string>
-    <string name="pack_import_partial">导入了 %1$d 个音色，跳过 %2$d 个不支持其他引擎的音色</string>
+    <string name="pack_import_partial">导入了 %1$d 个音色，跳过 %2$d 个不认识的文件</string>
     <string name="pack_import_fail">导入失败：%1$s</string>
     <string name="pack_import_unreadable">无法读取文件</string>
     <string name="pack_export_ok">已导出 %1$d 个音色</string>
