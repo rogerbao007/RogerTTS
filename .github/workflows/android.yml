@@ -1,12 +1,13 @@
 name: Android
 
 # Every push and pull request is built, tested and linted; the debug APK is kept as an
-# artifact for 14 days. Pushing a tag `v*` also publishes that APK as a GitHub prerelease.
+# artifact for 14 days. A push to main also refreshes one rolling GitHub prerelease
+# (tag `latest`), so the newest main build is always downloadable from the Releases page
+# without cutting a version tag.
 # No signing key is needed: builds without one use the runner's debug key.
 on:
   push:
     branches: ["**"]
-    tags: ["v*"]
   pull_request:
   workflow_dispatch:
 
@@ -58,7 +59,7 @@ jobs:
           retention-days: 14
 
   prerelease:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -69,12 +70,13 @@ jobs:
           name: rogertts-debug-${{ github.sha }}
           path: dist
 
-      - name: Publish prerelease
+      - name: Refresh rolling prerelease
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "${GITHUB_REF_NAME}" dist/*.apk \
+          gh release delete latest --repo "${{ github.repository }}" --yes --cleanup-tag 2>/dev/null || true
+          gh release create latest dist/*.apk \
             --repo "${{ github.repository }}" \
-            --title "RogerTTS ${GITHUB_REF_NAME}" \
+            --title "RogerTTS 开发版" \
             --prerelease \
-            --generate-notes
+            --notes "自动构建自 main 提交 ${{ github.sha }}"
