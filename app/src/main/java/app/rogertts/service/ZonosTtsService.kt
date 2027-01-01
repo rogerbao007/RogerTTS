@@ -454,7 +454,7 @@ class ZonosTtsService : TextToSpeechService() {
         const val ACTION_STOP = "app.rogertts.action.STOP_SPEAKING"
         const val WAKE_MAX_MS = 10 * 60 * 1000L
         const val HOLD_WAKE_MS = 20 * 60 * 1000L
-        const val CHANNEL_ID = "ceres_voice_service"
+        const val CHANNEL_ID = "rogertts_service"
         const val NOTIFY_ID = 10
     }
 }
