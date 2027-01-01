@@ -72,14 +72,19 @@ set(GGML_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 # older phone is told it is unsupported instead of dying of SIGILL. i8mm is also what
 # the runtime's repacked Q4_0 experts run on: the backbone made 9.6 s of speech in 0.7 s.
 set(GGML_CPU_ARM_ARCH "armv8.6-a+dotprod+i8mm+fp16" CACHE STRING "" FORCE)
-# The codec on Qualcomm's NPU, when their Hexagon SDK is there to compile for it; without
-# the SDK the library is the CPU-only one.
-if (HEXAGON_SDK_ROOT)
-    set(GGML_HEXAGON ON CACHE BOOL "" FORCE)
-    set(PREBUILT_LIB_DIR android_aarch64)
-    # The HTP programs are shipped from jniLibs: the Hexagon compiler is x86-only.
-    set(GGML_HEXAGON_PREBUILT_SKELS ON CACHE BOOL "" FORCE)
+# The codec on Qualcomm's Hexagon NPU is always compiled in. Only the SDK's headers are
+# needed: the HTP programs are shipped from jniLibs and the interface qaic would generate
+# is checked in (see hexagon/README.md), so neither the Hexagon compiler nor qaic runs at
+# build time. HEXAGON_SDK_ROOT may point at a real SDK instead of the headers here.
+if (NOT HEXAGON_SDK_ROOT)
+    set(HEXAGON_SDK_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/hexagon/sdk")
 endif()
+set(GGML_HEXAGON ON CACHE BOOL "" FORCE)
+set(PREBUILT_LIB_DIR android_aarch64)
+# The HTP programs are shipped from jniLibs: the Hexagon compiler is x86-only.
+set(GGML_HEXAGON_PREBUILT_SKELS ON CACHE BOOL "" FORCE)
+set(GGML_HEXAGON_PREGENERATED_IDL ON CACHE BOOL "" FORCE)
+set(GGML_HEXAGON_PREGENERATED_IDL_DIR "${CMAKE_CURRENT_SOURCE_DIR}/hexagon/idl" CACHE PATH "" FORCE)
 add_subdirectory("${ZONOS3}/servers/ggml/ggml" ggml EXCLUDE_FROM_ALL)
 
 # ── zonos3 core ───────────────────────────────────────────────────────────────
@@ -178,13 +183,3 @@ target_link_libraries(rogertts_tts PRIVATE zonos3-core zyphra-textnorm log dl)
 # Only the JNI entry points leave this library; ggml's own symbols stay inside, so the
 # translation library's (different) ggml can never be bound to them by accident.
 target_link_options(rogertts_tts PRIVATE -Wl,--exclude-libs,ALL -Wl,--gc-sections)
-
-# What runs on the NPU itself: one small library per chip generation, shipped in
-# jniLibs/arm64-v8a (copied there from the prebuilt programs) unless the SDK can build them.
-if (HEXAGON_SDK_ROOT AND NOT GGML_HEXAGON_PREBUILT_SKELS)
-    foreach(_arch v73 v75 v79 v81)
-        add_dependencies(rogertts_tts htp-${_arch})
-        add_custom_command(TARGET rogertts_tts POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${CMAKE_CURRENT_BINARY_DIR}/ggml/src/ggml-hexagon/libggml-htp-${_arch}.so" "${HTP_LIB_DIR}/${ANDROID_ABI}/libggml-htp-voice-${_arch}.so")
-    endforeach()
-endif()

@@ -86,7 +86,7 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 - **语音模型**：ZONOS3-Mini（两个 gguf 文件，约 1.1 GB），首次使用时从以下任一源下载并做 SHA-256 校验：
   魔搭社区、Hugging Face、hf-mirror 镜像；
 - **合成**：模型跑在手机本地（ZONOS3-Mini 的 C++/ggml 运行时，经 JNI 调用），**不联网**；
-- **NPU**：声码器可跑在高通 Hexagon NPU 上，需要 Hexagon SDK 构建；DSP 程序随仓库提供（见下方 NPU 一节）。
+- **NPU**：声码器可跑在高通 Hexagon NPU 上，构建不需要安装 SDK——所需头文件与接口随仓库提供（见下方 NPU 一节）。
 
 > 模型文件本身不随仓库分发，应用内下载。
 
@@ -136,16 +136,15 @@ EOF
 | `third_party/zonos3/` | ZONOS3-Mini 运行时子模块（含 `servers/ggml/ggml`、`third_party/zyphra-textnorm`） |
 | `assets/readme/` | README 用的图片（banner 与实拍界面图） |
 
-### NPU（可选）
+### NPU
 
-声码器可以跑在高通 Hexagon NPU 上，需要：
+声码器可以跑在高通 Hexagon NPU 上，NPU 支持总是编进 `librogertts_tts.so`，**构建不需要安装 Hexagon SDK**：
 
-1. [Hexagon SDK 6.4.0.2](https://developer.qualcomm.com/software/hexagon-dsp-sdk/tools) 解压后，
-   在 `local.properties` 里写 `HEXAGON_SDK_ROOT=/path/to/sdk`；
-2. `app/src/main/jniLibs/arm64-v8a/` 里的预编译 DSP 程序（已在仓库里）。
+- 编译宿主侧只用到 SDK 头文件与生成好的接口，两者都在 `app/src/main/cpp/hexagon/`
+  （`sdk/` 为 Hexagon SDK 6.4.0.2 头文件子集，`idl/` 为 `htp_iface.idl` 预生成的接口文件）；
+- `app/src/main/jniLibs/arm64-v8a/` 里的预编译 DSP 程序 `libggml-htp-voice-v{73,75,79,81}.so`（已在仓库里）；
+- 装了完整 SDK 时可在 `local.properties` 写 `HEXAGON_SDK_ROOT=/path/to/sdk` 换用 SDK 的头文件，不写也可以。
 
-没有 SDK 时 CMake 自动跳过 NPU 部分，App 只用 CPU，其余功能不受影响。
-在 arm64 Linux 上构建时，SDK 里的 `qaic` 是 x86_64 程序，需要 qemu-x86_64 包装（本机做法见 `AGENTS.md`）。
 宿主机没有高通 NPU，NPU 只能在真机上看设置页「运行状态」卡片。
 
 ## 常见问题

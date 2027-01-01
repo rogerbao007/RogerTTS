@@ -1,0 +1,97 @@
+ggml-hexagon's host half normally runs qaic (an x86-only SDK tool) on htp/htp_iface.idl
+to generate htp_iface.h and htp_iface_stub.c. With GGML_HEXAGON_PREGENERATED_IDL the
+checked-in copies are used instead, so building needs only SDK headers and no SDK tools
+(GitHub's runners, arm64 hosts, a fresh clone without the Hexagon SDK installed).
+Regenerate the copies in app/src/main/cpp/hexagon/idl with qaic when the submodule's
+htp_iface.idl changes.
+
+--- a/src/ggml-hexagon/CMakeLists.txt
++++ b/src/ggml-hexagon/CMakeLists.txt
+@@ -1,43 +1,56 @@
+-file(TO_CMAKE_PATH "${HEXAGON_SDK_ROOT}"   HEXAGON_SDK_ROOT)
+-file(TO_CMAKE_PATH "${HEXAGON_TOOLS_ROOT}" HEXAGON_TOOLS_ROOT)
++option(GGML_HEXAGON_PREGENERATED_IDL "ggml-hexagon: use the checked-in HTP interface instead of running qaic" OFF)
+ 
+-if (NOT IS_DIRECTORY "${HEXAGON_SDK_ROOT}")
+-    message(FATAL_ERROR "Make sure HEXAGON_SDK_ROOT point to the correct Hexagon SDK installation.")
+-endif()
+-
+-if (NOT IS_DIRECTORY "${HEXAGON_TOOLS_ROOT}")
+-    message("Try to read HEXAGON_TOOLS_ROOT from hexagon_sdk.json")
+-    file(READ "${HEXAGON_SDK_ROOT}/hexagon_sdk.json" HEXAGON_SDK_CONFIG_PATH)
+-    string(JSON HEXAGON_TOOLS_PATH GET ${HEXAGON_SDK_CONFIG_PATH} "root" "tools" "info" 0 "path")
+-    message("Found HEXAGON_TOOLS_PATH: ${HEXAGON_TOOLS_PATH}")
+-    set(HEXAGON_TOOLS_ROOT "${HEXAGON_SDK_ROOT}/${HEXAGON_TOOLS_PATH}")
++if (GGML_HEXAGON_PREGENERATED_IDL)
++    # qaic is an x86-only SDK tool; when the interface it would generate is checked in,
++    # only the SDK headers are needed and no tools are run.
++    set(HTP_IFACE_DIR ${GGML_HEXAGON_PREGENERATED_IDL_DIR})
++    add_library(htp_iface OBJECT ${HTP_IFACE_DIR}/htp_iface_stub.c)
++else()
++    file(TO_CMAKE_PATH "${HEXAGON_SDK_ROOT}"   HEXAGON_SDK_ROOT)
+     file(TO_CMAKE_PATH "${HEXAGON_TOOLS_ROOT}" HEXAGON_TOOLS_ROOT)
++
++    if (NOT IS_DIRECTORY "${HEXAGON_SDK_ROOT}")
++        message(FATAL_ERROR "Make sure HEXAGON_SDK_ROOT point to the correct Hexagon SDK installation.")
++    endif()
++
+     if (NOT IS_DIRECTORY "${HEXAGON_TOOLS_ROOT}")
+-        message(FATAL_ERROR "Make sure HEXAGON_TOOLS_ROOT point to the correct Hexagon SDK installation.")
++        message("Try to read HEXAGON_TOOLS_ROOT from hexagon_sdk.json")
++        file(READ "${HEXAGON_SDK_ROOT}/hexagon_sdk.json" HEXAGON_SDK_CONFIG_PATH)
++        string(JSON HEXAGON_TOOLS_PATH GET ${HEXAGON_SDK_CONFIG_PATH} "root" "tools" "info" 0 "path")
++        message("Found HEXAGON_TOOLS_PATH: ${HEXAGON_TOOLS_PATH}")
++        set(HEXAGON_TOOLS_ROOT "${HEXAGON_SDK_ROOT}/${HEXAGON_TOOLS_PATH}")
++        file(TO_CMAKE_PATH "${HEXAGON_TOOLS_ROOT}" HEXAGON_TOOLS_ROOT)
++        if (NOT IS_DIRECTORY "${HEXAGON_TOOLS_ROOT}")
++            message(FATAL_ERROR "Make sure HEXAGON_TOOLS_ROOT point to the correct Hexagon SDK installation.")
++        endif()
+     endif()
+-endif()
+ 
+-message(STATUS "hexagon: using ${HEXAGON_SDK_ROOT} and ${HEXAGON_TOOLS_ROOT} for building libggml-htp skels")
++    message(STATUS "hexagon: using ${HEXAGON_SDK_ROOT} and ${HEXAGON_TOOLS_ROOT} for building libggml-htp skels")
++
++    include(${HEXAGON_SDK_ROOT}/build/cmake/hexagon_fun.cmake)
++    include(ExternalProject)
+ 
+-include(${HEXAGON_SDK_ROOT}/build/cmake/hexagon_fun.cmake)
+-include(ExternalProject)
++    add_library(htp_iface OBJECT
++        ${CMAKE_CURRENT_BINARY_DIR}/htp_iface_stub.c)
++endif()
+ 
+ option(GGML_HEXAGON_HTP_DEBUG  "ggml-hexagon: enable HTP debug output" OFF)
+ set(GGML_HEXAGON_HTP_BUILD_TYPE "Release" CACHE STRING "ggml-hexagon: HTP skel build type (Release, RelWithDebInfo, Debug)")
+ set(GGML_HEXAGON_HTP_CERT  "$ENV{HEXAGON_HTP_CERT}" CACHE PATH "ggml-hexagon: enable HTP library signing using certificate")
+ 
+-add_library(htp_iface OBJECT
+-    ${CMAKE_CURRENT_BINARY_DIR}/htp_iface_stub.c)
+-
+ set_target_properties(htp_iface PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ target_include_directories(htp_iface PUBLIC
+     ${HEXAGON_SDK_ROOT}/incs
+     ${HEXAGON_SDK_ROOT}/incs/stddef
++    ${HEXAGON_SDK_ROOT}/ipc/fastrpc/rpcmem/inc
+     ${HEXAGON_SDK_ROOT}/utils/examples
+     ${CMAKE_CURRENT_SOURCE_DIR}/htp
+-    ${CMAKE_CURRENT_BINARY_DIR})
++    ${CMAKE_CURRENT_BINARY_DIR}
++    ${HTP_IFACE_DIR})
+ 
+-build_idl(htp/htp_iface.idl htp_iface)
++if (NOT GGML_HEXAGON_PREGENERATED_IDL)
++    build_idl(htp/htp_iface.idl htp_iface)
++endif()
+ 
+ if (CMAKE_SYSTEM_NAME MATCHES Android)
+     target_link_options(htp_iface PUBLIC -llog -ldl)
+@@ -56,7 +69,7 @@
+     ../../include/ggml-hexagon.h)
+ 
+ target_link_libraries(${TARGET_NAME} PRIVATE htp_iface)
+-target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/htp ${CMAKE_CURRENT_BINARY_DIR})
++target_include_directories(${TARGET_NAME} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/htp ${CMAKE_CURRENT_BINARY_DIR} ${HTP_IFACE_DIR})
+ 
+ # Build HTP skels
+ set(HTP_SKELS)

@@ -42,9 +42,10 @@ fun secret(name: String): String? =
     localProperties.getProperty(name)?.takeIf { it.isNotBlank() }
         ?: System.getenv(name)?.takeIf { it.isNotBlank() }
 
-// Qualcomm's Hexagon SDK, for the voice on the NPU. Without it the app is CPU-only.
+// Qualcomm's Hexagon SDK, for the voice on the NPU. The build only takes headers from
+// it (app/src/main/cpp/hexagon holds the ones needed), so pointing this at an installed
+// SDK is optional; unset, the checked-in headers are used.
 val hexagonSdk = secret("HEXAGON_SDK_ROOT")
-val htpLibs = layout.buildDirectory.dir("htp").get().asFile
 
 val keystorePath = secret("ROGERTTS_KEYSTORE")
 val hasReleaseKey = keystorePath != null && file(keystorePath).exists()
@@ -72,11 +73,7 @@ android {
             cmake {
                 arguments += listOf("-DANDROID_STL=c++_static", "-DCMAKE_BUILD_TYPE=Release")
                 if (hexagonSdk != null) {
-                    arguments += listOf(
-                        "-DHEXAGON_SDK_ROOT=$hexagonSdk",
-                        "-DHEXAGON_TOOLS_ROOT=$hexagonSdk/tools/HEXAGON_Tools/19.0.04",
-                        "-DHTP_LIB_DIR=${htpLibs.invariantSeparatorsPath}",
-                    )
+                    arguments += listOf("-DHEXAGON_SDK_ROOT=$hexagonSdk")
                 }
                 // Only the app's own library: the plugin otherwise builds every target it
                 // can see, ggml's tools included.
@@ -93,14 +90,12 @@ android {
         }
     }
 
-    if (hexagonSdk != null) {
-        sourceSets["main"].jniLibs.srcDir(htpLibs)
-        packaging.jniLibs {
-            // The NPU's loader wants files, not entries inside the APK, and Android's strip
-            // tool does not know the NPU's format.
-            useLegacyPackaging = true
-            keepDebugSymbols += "**/libggml-htp-*.so"
-        }
+    packaging.jniLibs {
+        // The NPU's loader wants files, not entries inside the APK, and Android's strip
+        // tool does not know the NPU's format. Compressed libraries are unpacked at
+        // install, so this also keeps the APK smaller.
+        useLegacyPackaging = true
+        keepDebugSymbols += "**/libggml-htp-*.so"
     }
 
     signingConfigs {
@@ -136,11 +131,6 @@ android {
         buildConfig = true
         compose = true
     }
-}
-
-// The NPU libraries come out of the native build, so packing waits for it.
-tasks.matching { it.name.matches(Regex("merge(Debug|Release)JniLibFolders")) }.configureEach {
-    dependsOn(name.replace(Regex("merge(.*)JniLibFolders"), "externalNativeBuild$1"))
 }
 
 dependencies {

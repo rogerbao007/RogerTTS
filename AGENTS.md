@@ -48,13 +48,16 @@ source /vol1/1000/AI/tts-env/env.sh
   `$GRADLE_USER_HOME/gradle.properties` 的 `android.aapt2FromMavenOverride` 指定；NDK 用社区 arm64 版（r29）。
 - 原生编译慢（首次约 10 分钟，Rust 文本规范化库占大头）；改了 Kotlin 不影响 native 缓存。
 - 没网/慢网时加 `--offline`。
-- NPU（声码器跑 Hexagon NPU）：`local.properties` 里 `HEXAGON_SDK_ROOT=/vol1/1000/AI/tts-env/htp/sdk`
-  （Hexagon SDK 6.4.0.2，本机 arm64 用 qemu-x86_64 跑它的 `qaic`：SDK 的
-  `ipc/fastrpc/qaic/bin/qaic` 是个包装脚本，真身在 `qaic.x86`，qemu 在
-  `/vol1/1000/AI/tts-env/htp/qemu/r10/usr/bin/qemu-x86_64`，sysroot 在同目录 `sysroot/`）。
-  DSP 程序 `libggml-htp-voice-v{73,75,79,81}.so` 不进 git 生成、直接放在
-  `app/src/main/jniLibs/arm64-v8a/`（从原版 baybook release APK 抽出，同 zonos3 77a3baf），
-  CMake 用 `GGML_HEXAGON_PREBUILT_SKELS=ON` 跳过 Hexagon 编译器，只编宿主侧。
+- NPU（声码器跑 Hexagon NPU）总是编进 `librogertts_tts.so`，不需要装 Hexagon SDK：宿主侧只用到
+  SDK 头文件和生成好的接口，都在 `app/src/main/cpp/hexagon/`（`sdk/` 是 SDK 6.4.0.2 头文件子集，
+  `idl/htp_iface.h`、`idl/htp_iface_stub.c` 由 qaic 从 `htp_iface.idl` 生成，见该目录 README.md）。
+  CMake 用 `GGML_HEXAGON_PREBUILT_SKELS=ON` + `GGML_HEXAGON_PREGENERATED_IDL=ON` 跳过 Hexagon
+  编译器和 qaic，只编宿主侧；`local.properties` 可选写 `HEXAGON_SDK_ROOT` 指到完整 SDK
+  （本机 `/vol1/1000/AI/tts-env/htp/sdk`）换用它的头文件。
+  DSP 程序 `libggml-htp-voice-v{73,75,79,81}.so` 直接放在 `app/src/main/jniLibs/arm64-v8a/`
+  （从原版 baybook release APK 抽出，同 zonos3 77a3baf）。
+  `packaging.jniLibs.useLegacyPackaging = true` 让 .so 压缩打包、安装时解压成文件（NPU 加载器要文件，
+  Android 的 strip 也不认识 NPU 格式，`keepDebugSymbols` 保留 `libggml-htp-*.so`）。
   宿主机没有高通 NPU，NPU 只能用真机验：设置页 NPU 卡片「实际运行在：NPU/CPU」+ 高级页调试信息。
 
 ## 已知边界
