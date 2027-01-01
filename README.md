@@ -35,7 +35,7 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 
 ### 系统 TTS 引擎
 
-- 实现 `TextToSpeechService`：`onGetVoices` 按默认音色 + 每个音色一个 `Voice` 返回；
+- 实现 `TextToSpeechService`：`onGetVoices` 返回一个「跟随 App 默认」的 `NOT_SET` 音色 + 每个音色一个 `Voice`；
 - 请求进来后清洗文本 → 按句长切段 → 逐段合成 → 16 位单声道 44.1 kHz PCM 流式回传；
 - 语速 = 调用方 `speechRate` × 设置页语速，用 Sonic 做变速不变调；音调可单独调整；
 - 停止请求立即取消；合成完 60 秒空闲自动释放模型内存；
@@ -46,7 +46,7 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 - 内置 8 个音色：中文男声 2 个、中文女声 2 个、英文男声 2 个、英文女声 2 个；
 - 音色包（zip）布局与 MultiTTS 一致：`config.yaml`、`engines.yaml`、`<engine>/<code>/voice.npy`、头像可选；
   导入时只收 `zonos3` 引擎下带 `voice.npy` 的发音人，其余跳过并报数；
-- 支持搜索、试听、设为默认、单个删除、多选 / 全选 / 批量删除（删除前有确认）。
+- 支持搜索、试听、设为默认；多选 / 全选 / 批量删除（删除前有确认）。
 
 ### 文本处理
 
@@ -64,19 +64,19 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 ### 调试
 
 - 设置页「高级」：把本机信息、最近朗读记录、应用日志拼成一段文本，一键复制发给开发者；
-- 「运行状态」卡片：NPU 程序代号、最近一次合成实际跑在 NPU 还是 CPU、CPU 步进与编解码耗时、内存占用、模型文件大小。
+- 「NPU 加速」页的「运行状态」卡片：NPU 程序代号、最近一次合成实际跑在 NPU 还是 CPU、CPU 步进与编解码耗时、内存占用、模型文件大小，以及像素块状的 NPU 利用率图（最近 24 秒）。
 
 ## 界面
 
 - iOS 风格设置页：浅色 / 深色跟随系统（`IosTheme.kt` 的 systemBlue 令牌），分组卡片列表 + 发丝线分隔；
-- 主设置页：系统语音设置入口、朗读模型、中文 / 英文默认音色、朗读效果、NPU 开关、后台运行、试听文本、音色包、朗读记录、高级；
-- 音色页：搜索、试听、多选删除，导入 / 导出 MultiTTS 格式音色包；
+- 主设置页：系统语音设置入口、朗读模型、中文 / 英文默认音色、朗读效果、NPU 加速、后台运行、试听文本、音色包、朗读记录、高级、关于；
+- 音色页：搜索、试听、多选删除；音色包页：导入 / 导出 MultiTTS 格式音色包；
 - 朗读效果页：语速、音调、句长限制、英文用英文音色、随机变化、括号 / emoji 过滤、朗读后保持模型；
-- NPU 卡片带像素块状利用率图；高级页可把调试日志一键复制到剪贴板。
+- NPU 页：开关、运行状态卡片、像素块状利用率图；高级页可把调试日志一键复制到剪贴板。
 
 ## 怎么用
 
-1. 安装后打开 RogerTTS，先下载模型（约 1.1 GB，三个下载源任选，会先测速）；
+1. 安装后打开 RogerTTS，点「朗读模型」下载模型（约 1.1 GB，三个下载源任选，会先测速）；
 2. 在系统设置 → 辅助功能 / 文字转语音输出里，把首选引擎选为 **RogerTTS**；
 3. 回到 RogerTTS 选默认音色、调语速音调；
 4. 任意 App 点「朗读」即可；想看效果可点「试听」。
@@ -92,7 +92,7 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
 
 ## 开发与构建
 
-**前置**：Linux / macOS，JDK 21，Android SDK（`compileSdk 36`、`build-tools 36.1.0`）、
+**前置**：Linux / macOS，JDK 21，Android SDK（`compileSdk 36.1`、`targetSdk 36`、`minSdk 31`）、
 NDK `29.0.14206865`、CMake `4.1.2`，Rust `1.100.1`（`app/src/main/cpp/rust-toolchain.toml` 已固定，
 rustup 会自动装上并补 `aarch64-linux-android` 目标）。
 
@@ -115,8 +115,8 @@ EOF
 - **签名**：`local.properties` 或环境变量里给 `ROGERTTS_KEYSTORE`、`ROGERTTS_KEYSTORE_PASSWORD`、
   `ROGERTTS_KEY_ALIAS`、`ROGERTTS_KEY_PASSWORD` 就用这把钥匙签 debug 和 release；不给就用本机默认 debug 钥匙。
 - **原生编译**：首次较慢（约 8–10 分钟，Rust 文本规范化库占大头）；只改 Kotlin 不会重编原生库。
-- **内存**：宿主内存吃紧时用 `--max-workers=2` 并降低 Gradle / Kotlin 堆（见 `.github/workflows` 之外自行传参），
-  不要同时开两个 Gradle。
+- **内存**：宿主内存吃紧时用 `--no-daemon --max-workers=2 -Dorg.gradle.jvmargs=-Xmx1024m -Dkotlin.daemon.jvmargs=-Xmx1024m`，
+  并先停掉其他占内存的进程；不要同时开两个 Gradle。
 
 | 目录 / 文件 | 内容 |
 |---|---|
@@ -134,7 +134,7 @@ EOF
 | `app/src/main/assets/voices/` | 内置音色声纹（`.npy`） |
 | `app/src/test/` | JVM 单元测试 |
 | `third_party/zonos3/` | ZONOS3-Mini 运行时子模块（含 `servers/ggml/ggml`、`third_party/zyphra-textnorm`） |
-| `assets/readme/` | README 用的图片（banner 等） |
+| `assets/readme/` | README 用的图片（banner 与实拍界面图） |
 
 ### NPU（可选）
 
@@ -145,6 +145,7 @@ EOF
 2. `app/src/main/jniLibs/arm64-v8a/` 里的预编译 DSP 程序（已在仓库里）。
 
 没有 SDK 时 CMake 自动跳过 NPU 部分，App 只用 CPU，其余功能不受影响。
+在 arm64 Linux 上构建时，SDK 里的 `qaic` 是 x86_64 程序，需要 qemu-x86_64 包装（本机做法见 `AGENTS.md`）。
 宿主机没有高通 NPU，NPU 只能在真机上看设置页「运行状态」卡片。
 
 ## 常见问题
