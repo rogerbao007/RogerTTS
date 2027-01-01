@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="120" alt="RogerTTS" />
+<img src="assets/readme/banner.webp" width="100%" alt="RogerTTS" />
 
 <h1>RogerTTS</h1>
 
@@ -124,6 +124,7 @@ EOF
 | `app/src/main/assets/voices/` | 内置音色声纹（`.npy`） |
 | `app/src/test/` | JVM 单元测试 |
 | `third_party/zonos3/` | ZONOS3-Mini 运行时子模块（含 `servers/ggml/ggml`、`third_party/zyphra-textnorm`） |
+| `assets/readme/` | README 用的图片（banner 等） |
 
 ### NPU（可选）
 
