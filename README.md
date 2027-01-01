@@ -18,6 +18,8 @@ Android 原生应用（Kotlin + Jetpack Compose）</p>
 
 <p><a href="#rogertts-优势">为什么</a> · <a href="#特色">特色</a> · <a href="#怎么用">怎么用</a> · <a href="#开发与构建">开发</a> · <a href="#常见问题">常见问题</a></p>
 
+<p><img src="assets/readme/hero-screens.webp" width="100%" alt="RogerTTS 实拍界面：主设置页、音色选择、朗读效果" /></p>
+
 </div>
 
 ## RogerTTS 优势
