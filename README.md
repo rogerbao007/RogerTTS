@@ -1,44 +1,89 @@
-# RogerTTS
+<div align="center">
 
-把 ZONOS3-Mini 本地语音模型接成安卓系统的文字转语音（TTS）引擎：任何应用点“朗读”，系统都会交给本应用在手机上离线合成语音，不联网、不需要服务器。
+<img src="app/src/main/res/mipmap-xxxhdpi/ic_launcher.png" width="120" alt="RogerTTS" />
 
-- 系统 TTS 引擎（`TextToSpeechService`），在系统设置 → 文字转语音输出里选为本应用即可
-- 8 个内置音色（中文 4、英文 4），支持导入 MultiTTS 格式的音色包（zip）
-- 语速、音调、句长限制、随机种子、英文混读、过滤括号内容 / emoji
-- NPU 加速（高通 Hexagon，可选；芯片不支持或开启失败时自动用 CPU）
-- 后台朗读（唤醒锁、常驻通知）
-- 设置页与「高级」页：模型下载（三个源实测速度）、NPU 状态、朗读记录、调试日志导出
+<h1>RogerTTS</h1>
 
-## 目录结构
+<p><strong>系统级文字转语音引擎 · 本地离线合成 · 不联网、不需要服务器</strong><br/>
+Android 原生应用（Kotlin + Jetpack Compose）</p>
 
-```
-app/src/main/
-  java/app/rogertts/
-    RogerApp.kt          应用入口（Hilt、内存回收回调）
-    MainActivity.kt      设置页宿主
-    speech/              合成引擎：SpeechEngine、NativeTts（JNI）、SpeechText（清洗与切句）、
-                         TrimPolicy（内存回收策略）、Speed（Sonic 变速变调）
-    voice/               音色与设置：VoiceStore、VoicePack（导入导出 zip）、Prefs、PreviewPlayer、
-                         Language、Voice
-    model/               模型下载：ModelStore（DownloadManager）、ModelSource（三个下载源与 SHA-256）
-    device/              设备能力：DeviceProfile（CPU 特性与线程数）、Npu、Diag（调试报告）
-    service/             ZonosTtsService（TextToSpeechService 实现）、CheckVoiceDataActivity、
-                         GetSampleTextActivity、TtsLog（朗读记录）
-    ui/                  SettingsScreen / SettingsViewModel / IosTheme / IosComponents
-    util/                Hash、SystemDownload、Failure（错误码）
-  java/sonic/Sonic.java  第三方变速变调库（Apache 2.0）
-  cpp/                   原生库 librogertts_tts.so：tts_jni.cpp（JNI）、CMakeLists.txt、patches/
-  jniLibs/arm64-v8a/     NPU 声码器程序 libggml-htp-voice-v{73,75,79,81}.so（预编译，可删则退回纯 CPU）
-  assets/voices/         内置音色声纹（.npy）
-  res/                   字符串（中文 / 英文）与资源
-app/src/test/            单元测试（JVM，不依赖设备）
-third_party/zonos3/      ZONOS3-Mini 运行时子模块（含 servers/ggml/ggml、third_party/zyphra-textnorm）
-```
+<p>由 <a href="https://github.com/rogerbao007">@rogerbao007</a> 与 AI 开发助手协作开发</p>
 
-## 构建
+<p>
+  <img alt="Android 12 及以上" src="https://img.shields.io/badge/Android-12%2B-3DDC84?style=for-the-badge&logo=android&logoColor=white" />
+  <img alt="Kotlin + Compose" src="https://img.shields.io/badge/Kotlin-Compose-7F52FF?style=for-the-badge&logo=kotlin&logoColor=white" />
+  <img alt="GPL-3.0" src="https://img.shields.io/badge/License-GPL--3.0-2E86DE?style=for-the-badge" />
+  <img alt="Offline TTS" src="https://img.shields.io/badge/TTS-Offline-4CAF50?style=for-the-badge" />
+</p>
 
-环境：Linux / macOS，JDK 21，Android SDK（platform 36、build-tools 36.1.0）、
-NDK 29.0.14206865、CMake 4.1.2，Rust 1.100.1（`app/src/main/cpp/rust-toolchain.toml` 已固定，
+<p><a href="#为什么是-rogertts">为什么</a> · <a href="#特色">特色</a> · <a href="#怎么用">怎么用</a> · <a href="#开发与构建">开发</a> · <a href="#常见问题">常见问题</a></p>
+
+</div>
+
+## 为什么是 RogerTTS
+
+手机上很多「朗读」要么要联网、要么音质生硬、要么只能在自己的 App 里用。RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转语音引擎**：
+
+1. **系统级**——安装并在系统「文字转语音输出」里选成本应用之后，任意 App 点「朗读」都由它来发声；
+2. **离线**——模型下载一次（约 1.1 GB）之后，合成全部在手机本地完成，不联网、不经过任何服务器；
+3. **可调**——8 个内置音色、支持导入 MultiTTS 格式的音色包，语速、音调、句长、英文混读都能按需调；
+4. **能用上 NPU**——高通的 Hexagon NPU 可以跑声码器，速度更快也更省电；芯片不支持或开启失败时自动退回 CPU。
+
+## 特色
+
+### 系统 TTS 引擎
+
+- 实现 `TextToSpeechService`：`onGetVoices` 按默认音色 + 每个音色一个 `Voice` 返回；
+- 请求进来后清洗文本 → 按句长切段 → 逐段合成 → 16 位单声道 44.1 kHz PCM 流式回传；
+- 语速 = 调用方 `speechRate` × 设置页语速，用 Sonic 做变速不变调；音调可单独调整；
+- 停止请求立即取消；合成完 60 秒空闲自动释放模型内存；
+- 支持系统自带的「检查语音数据」「示例文本」回调。
+
+### 音色
+
+- 内置 8 个音色：中文男声 2 个、中文女声 2 个、英文男声 2 个、英文女声 2 个；
+- 音色包（zip）布局与 MultiTTS 一致：`config.yaml`、`engines.yaml`、`<engine>/<code>/voice.npy`、头像可选；
+  导入时只收 `zonos3` 引擎下带 `voice.npy` 的发音人，其余跳过并报数；
+- 支持搜索、试听、设为默认、单个删除、多选 / 全选 / 批量删除（删除前有确认）。
+
+### 文本处理
+
+- 中文里夹的英文单词用英文音色读（可关）；
+- 去掉 emoji、去掉括号里的内容（如「（笑声）」），均可关；
+- 句长限制：超过设定字数在句末与逗号处切段，越小开始说话越快；
+- 随机种子开关：默认同一句话在同一个音色下每次读得一样，打开后每次随机。
+
+### 后台朗读
+
+- 唤醒锁：每次朗读期间自动持有并在结束后释放，可选「防止系统休眠」长期持有；
+- 通知保活：可选以媒体播放类型前台服务运行并显示常驻通知，减少被系统杀掉的可能；
+- 可选申请忽略电池优化。
+
+### 调试
+
+- 设置页「高级」：把本机信息、最近朗读记录、应用日志拼成一段文本，一键复制发给开发者；
+- 「运行状态」卡片：NPU 程序代号、最近一次合成实际跑在 NPU 还是 CPU、CPU 步进与编解码耗时、内存占用、模型文件大小。
+
+## 怎么用
+
+1. 安装后打开 RogerTTS，先下载模型（约 1.1 GB，三个下载源任选，会先测速）；
+2. 在系统设置 → 辅助功能 / 文字转语音输出里，把首选引擎选为 **RogerTTS**；
+3. 回到 RogerTTS 选默认音色、调语速音调；
+4. 任意 App 点「朗读」即可；想看效果可点「试听」。
+
+## 模型与数据从哪来
+
+- **语音模型**：ZONOS3-Mini（两个 gguf 文件，约 1.1 GB），首次使用时从以下任一源下载并做 SHA-256 校验：
+  魔搭社区、Hugging Face、hf-mirror 镜像；
+- **合成**：模型跑在手机本地（ZONOS3-Mini 的 C++/ggml 运行时，经 JNI 调用），**不联网**；
+- **NPU**：声码器可跑在高通 Hexagon NPU 上，需要 Hexagon SDK 构建；DSP 程序随仓库提供（见下方 NPU 一节）。
+
+> 模型文件本身不随仓库分发，应用内下载。
+
+## 开发与构建
+
+**前置**：Linux / macOS，JDK 21，Android SDK（`compileSdk 36`、`build-tools 36.1.0`）、
+NDK `29.0.14206865`、CMake `4.1.2`，Rust `1.100.1`（`app/src/main/cpp/rust-toolchain.toml` 已固定，
 rustup 会自动装上并补 `aarch64-linux-android` 目标）。
 
 ```bash
@@ -50,43 +95,76 @@ cat > local.properties <<'EOF'
 sdk.dir=/path/to/android-sdk
 EOF
 
-./gradlew :app:assembleDebug      # APK → app/build/outputs/apk/debug/app-debug.apk
-./gradlew :app:testDebugUnitTest
+./gradlew :app:assembleDebug        # 产物：app/build/outputs/apk/debug/app-debug.apk
+./gradlew :app:testDebugUnitTest    # 33 个 JVM 单元测试，不依赖设备
 ./gradlew :app:lintDebug
 ```
 
-首次编译原生库较慢（Rust 文本规范化库占大头）；只改 Kotlin 不会重编原生库。
+- **版本号**：`versionCode` 取 `git rev-list --count HEAD`，`versionName` 为 `1.0.0 (<commit>)`，
+  设置页「关于」里能看到，不用手改版本号。
+- **签名**：`local.properties` 或环境变量里给 `ROGERTTS_KEYSTORE`、`ROGERTTS_KEYSTORE_PASSWORD`、
+  `ROGERTTS_KEY_ALIAS`、`ROGERTTS_KEY_PASSWORD` 就用这把钥匙签 debug 和 release；不给就用本机默认 debug 钥匙。
+- **原生编译**：首次较慢（约 8–10 分钟，Rust 文本规范化库占大头）；只改 Kotlin 不会重编原生库。
+- **内存**：宿主内存吃紧时用 `--max-workers=2` 并降低 Gradle / Kotlin 堆（见 `.github/workflows` 之外自行传参），
+  不要同时开两个 Gradle。
 
-`app/build.gradle.kts` 用 `git rev-list --count HEAD` 当 versionCode、`git rev-parse --short=7 HEAD`
-进 versionName（设置页「关于」里能看到），所以每次提交后重新构建就是新版本，不用手改版本号。
-
-签名：`local.properties` 或环境变量里给 `ROGERTTS_KEYSTORE`、`ROGERTTS_KEYSTORE_PASSWORD`、
-`ROGERTTS_KEY_ALIAS`、`ROGERTTS_KEY_PASSWORD` 就用这把钥匙签 debug 和 release；
-不给就用本机默认 debug 钥匙。
+| 目录 / 文件 | 内容 |
+|---|---|
+| `app/src/main/java/app/rogertts/` | `RogerApp`（入口）、`MainActivity`（设置页宿主） |
+| `…/speech/` | 合成引擎：`SpeechEngine`、`NativeTts`（JNI）、`SpeechText`（清洗与切句）、`TrimPolicy`、`Speed` |
+| `…/voice/` | 音色与设置：`VoiceStore`、`VoicePack`、`Prefs`、`PreviewPlayer`、`Language`、`Voice` |
+| `…/model/` | 模型下载：`ModelStore`（DownloadManager）、`ModelSource`（三个源与 SHA-256） |
+| `…/device/` | 设备能力：`DeviceProfile`（CPU 特性与线程数）、`Npu`、`Diag`（调试报告） |
+| `…/service/` | `ZonosTtsService`（`TextToSpeechService` 实现）、`CheckVoiceDataActivity`、`GetSampleTextActivity`、`TtsLog` |
+| `…/ui/` | `SettingsScreen`、`SettingsViewModel`、`IosTheme`、`IosComponents` |
+| `…/util/` | `Hash`、`SystemDownload`、`Failure`（错误码） |
+| `app/src/main/java/sonic/` | 第三方变速变调库（Apache 2.0） |
+| `app/src/main/cpp/` | 原生库 `librogertts_tts.so`：`tts_jni.cpp`、`CMakeLists.txt`、`patches/` |
+| `app/src/main/jniLibs/arm64-v8a/` | 预编译 NPU 声码器程序 `libggml-htp-voice-v{73,75,79,81}.so` |
+| `app/src/main/assets/voices/` | 内置音色声纹（`.npy`） |
+| `app/src/test/` | JVM 单元测试 |
+| `third_party/zonos3/` | ZONOS3-Mini 运行时子模块（含 `servers/ggml/ggml`、`third_party/zyphra-textnorm`） |
 
 ### NPU（可选）
 
 声码器可以跑在高通 Hexagon NPU 上，需要：
-1. [Hexagon SDK 6.4.0.2](https://developer.qualcomm.com/software/hexagon-dsp-sdk/tools)
-   解压后在 `local.properties` 里写 `HEXAGON_SDK_ROOT=/path/to/sdk`；
+
+1. [Hexagon SDK 6.4.0.2](https://developer.qualcomm.com/software/hexagon-dsp-sdk/tools) 解压后，
+   在 `local.properties` 里写 `HEXAGON_SDK_ROOT=/path/to/sdk`；
 2. `app/src/main/jniLibs/arm64-v8a/` 里的预编译 DSP 程序（已在仓库里）。
 
 没有 SDK 时 CMake 自动跳过 NPU 部分，App 只用 CPU，其余功能不受影响。
 宿主机没有高通 NPU，NPU 只能在真机上看设置页「运行状态」卡片。
 
-## 音色包格式
+## 常见问题
 
-与 MultiTTS 音色包一致，zip 根目录下：
+**要花钱吗？**  
+不用。应用免费、无广告、无内购。
 
-```
-config.yaml           引擎 → 发音人列表
-engines.yaml          引擎信息
-<engine>/<code>/voice.npy    声纹（896 字节）
-<engine>/avatar/<code>.png   头像（可选）
-```
+**数据安全吗？**  
+没有统计 / 崩溃 / 广告 SDK；设置只在本机；模型下载完成后合成全程离线，不向任何服务器发文本。
 
-只导入 `zonos3` 引擎下带 `voice.npy` 的发音人，其余跳过并在结果里报数。
+**为什么我的手机提示「不支持」？**  
+引擎要求 CPU 支持 i8mm 与 dotprod（骁龙 8 系、天玑 9000 系及之后），更老的芯片不加载原生库，
+避免直接崩溃。NPU 也只在有对应 DSP 程序的骁龙代际（73–81）上可用，其余自动用 CPU。
 
-## 许可
+**为什么 NPU 开关打开了却显示跑在 CPU？**  
+芯片没有对应程序、或 NPU 打开失败时会自动回退 CPU，设置页会如实显示「实际运行在」。
 
-GPL-3.0，见 [LICENSE](LICENSE)。第三方组件与音色来源见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)。
+**为什么有的音色包导入后少了很多音色？**  
+只支持 `zonos3` 引擎下带 `voice.npy` 的发音人；其他引擎（微软、字节等）的发音人会跳过，导入结果会报数。
+
+## 声明与许可
+
+- **本仓以 [GPL-3.0](LICENSE) 发布**；分发修改版需同样以 GPL-3.0 开源。
+- **第三方组件与音色来源**见 [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md)：
+  ZONOS3-Mini 模型与运行时（Zyphra，Apache 2.0）、ggml（MIT / Apache 2.0）、zyphra-textnorm（Apache 2.0）、
+  Sonic（Bill Cox，Apache 2.0）、内置音色（CSEMOTIONS 与 ZONOS3-Mini 预设音色，Apache 2.0）。
+- **签名**：仓库不含任何签名文件；debug 包使用 AGP 默认的用户调试签名，仅用于本机自测。
+  对外分发请使用你自己的正式签名。
+- 开发协作：**[@rogerbao007](https://github.com/rogerbao007) + AI 开发助手**。
+
+<div align="center">
+<br/>
+<sub>RogerTTS — 朗读这件事，留在手机上。</sub>
+</div>
