@@ -16,13 +16,13 @@ Android 原生应用（Kotlin + Jetpack Compose）</p>
   <img alt="Offline TTS" src="https://img.shields.io/badge/TTS-Offline-4CAF50?style=for-the-badge" />
 </p>
 
-<p><a href="#为什么是-rogertts">为什么</a> · <a href="#特色">特色</a> · <a href="#怎么用">怎么用</a> · <a href="#开发与构建">开发</a> · <a href="#常见问题">常见问题</a></p>
+<p><a href="#rogertts-优势">为什么</a> · <a href="#特色">特色</a> · <a href="#怎么用">怎么用</a> · <a href="#开发与构建">开发</a> · <a href="#常见问题">常见问题</a></p>
 
 </div>
 
-## 为什么是 RogerTTS
+## RogerTTS 优势
 
-手机上很多「朗读」要么要联网、要么音质生硬、要么只能在自己的 App 里用。RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转语音引擎**：
+RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转语音引擎**，相比其它朗读方案：
 
 1. **系统级**——安装并在系统「文字转语音输出」里选成本应用之后，任意 App 点「朗读」都由它来发声；
 2. **离线**——模型下载一次（约 1.1 GB）之后，合成全部在手机本地完成，不联网、不经过任何服务器；
