@@ -57,7 +57,8 @@ RogerTTS 把开源的 ZONOS3-Mini 语音模型接成**安卓系统的文字转�
     对照分支，按 `uncond + scale × (cond − uncond)` 混合后再采样（更贴近音色，速度约减半，此时不启用 LACI 纠错）；
   - `seed`（默认 0）叠加到该音色的采样种子上，可用来换一种读法；
   - 导入时只收 `pack.json` 里列出的、带 `voice.npy` 的音色，其余文件跳过并报数；导出的包就是上面的布局；
-- 支持搜索、试听、设为默认；多选 / 全选 / 批量删除（删除前有确认）。
+- 支持搜索、试听、设为默认；多选 / 全选 / 批量删除（删除前有确认）；
+- 想用自己的声音？用配套的小工具 [RogerPack](https://github.com/rogerbao007/RogerPack) 在手机上把一段参考音频做成音色包 zip，再在这里导入。
 
 ### 文本处理
 
@@ -121,7 +122,7 @@ EOF
 ./gradlew :app:lintDebug
 ```
 
-- **版本号**：`versionCode` 取 `git rev-list --count HEAD`，`versionName` 为 `1.1.0 (<commit>)`，
+- **版本号**：`versionCode` 取 `git rev-list --count HEAD`，`versionName` 为 `1.2.0 (<commit>)`，
   设置页「关于」里能看到，不用手改版本号。
 - **签名**：`local.properties` 或环境变量里给 `ROGERTTS_KEYSTORE`、`ROGERTTS_KEYSTORE_PASSWORD`、
   `ROGERTTS_KEY_ALIAS`、`ROGERTTS_KEY_PASSWORD` 就用这把钥匙签 debug 和 release；不给就用本机默认 debug 钥匙。
