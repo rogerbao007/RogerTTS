@@ -53,7 +53,11 @@ internal object NativeTts {
      * `codes.npy` (int32 [frames, 10], empty = none), [language] "zh" or "en" (how digits
      * and symbols are read out), [maxFrames] the cap in the model's 15 Hz frames,
      * [leadFrames] the silence the passage opens with ([Lead]), [cfgScale] the speaker-CFG
-     * strength (1 = off, the twin slot is only allocated when it is not 1).
+     * strength (1 = off, the twin slot is only allocated when it is not 1), then the
+     * per-voice tuning from the tune page: the sampler's [temperature], [topK], [topP],
+     * [minP], [repPenalty], [repWindow], [repCodebooks], [greedy]; [tailFrames] the pause
+     * kept after the speech ends; [loudnessLufs] and [fmaxHz] the loudness/brightness
+     * condition rows. Passing the model defaults gives exactly the untuned behavior.
      */
     external fun synthesize(
         handle: Long,
@@ -65,6 +69,17 @@ internal object NativeTts {
         maxFrames: Int,
         leadFrames: Int,
         cfgScale: Float,
+        temperature: Float,
+        topK: Int,
+        topP: Float,
+        minP: Float,
+        repPenalty: Float,
+        repWindow: Int,
+        repCodebooks: Int,
+        greedy: Boolean,
+        tailFrames: Int,
+        loudnessLufs: Float,
+        fmaxHz: Float,
         sink: PcmSink,
     ): Int
 

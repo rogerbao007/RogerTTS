@@ -83,12 +83,13 @@ constexpr jint STATUS_CANCELLED = -5;
 constexpr int FIRST_WINDOW = 4;
 constexpr int MAX_WINDOW = 16;
 
-// The same loudness and brightness asked of every passage. Left unknown, the model picks
-// both afresh each time: a passage tends to start loud and fade, and the next starts loud
-// again, as if a different reader had taken over (upstream issue #12, where the authors
-// point to these condition rows). Values are bucketed by the checkpoint's own edges, so a
-// retrained model with other edges still gets the nearest bucket. Speaking rate stays
-// unknown: the model paces itself to the text, which reads more naturally than a fixed rate.
+// The default loudness and brightness asked of a passage (a voice's tune page can override
+// either). Left unknown, the model picks both afresh each time: a passage tends to start
+// loud and fade, and the next starts loud again, as if a different reader had taken over
+// (upstream issue #12, where the authors point to these condition rows). Values are
+// bucketed by the checkpoint's own edges, so a retrained model with other edges still gets
+// the nearest bucket. Speaking rate stays unknown: the model paces itself to the text,
+// which reads more naturally than a fixed rate.
 constexpr double LOUDNESS_LUFS = -19.0;
 constexpr double FMAX_HZ = 18000.0;
 
@@ -97,9 +98,10 @@ constexpr double FMAX_HZ = 18000.0;
 // text (or switching LACI off) is a reason to rebuild the batch context (P4).
 constexpr int PROBE_CAP = 256;
 
-// Frames of the pause kept after the speech really ends (15 frames a second, so 0.4 s): the
-// frames between the last word and the model's stop used to be whatever silence it happened to
-// leave, and a sentence wants a pause of its own before the next one starts.
+// Default frames of the pause kept after the speech really ends (15 frames a second, so
+// 0.4 s): the frames between the last word and the model's stop used to be whatever silence
+// it happened to leave, and a sentence wants a pause of its own before the next one starts.
+// A voice's tune page may pass its own value; this is the fallback.
 constexpr int TAIL_SILENCE = 6;
 
 // Steps between two affinity checks (P9). sched_getaffinity is a syscall and every mask
@@ -107,11 +109,11 @@ constexpr int TAIL_SILENCE = 6;
 // every frame: the mask only changes when Android moves the app between cores.
 constexpr int FIT_CHECK_EVERY = 8;
 
-std::vector<int32_t> condition_buckets(const zonos3_model & model) {
+std::vector<int32_t> condition_buckets(const zonos3_model & model, double loudness_lufs, double fmax_hz) {
     if (model.hp.n_cond == 0) return {};
     // Start all unknown (the bucket count is the unknown id), then fill what we set.
     std::vector<int32_t> buckets(model.hp.cond_bucket_counts.begin(), model.hp.cond_bucket_counts.end());
-    const std::pair<const char *, double> wanted[] = {{"loudness", LOUDNESS_LUFS}, {"fmax", FMAX_HZ}};
+    const std::pair<const char *, double> wanted[] = {{"loudness", loudness_lufs}, {"fmax", fmax_hz}};
     for (const auto & [name, value] : wanted) {
         const int index = zonos3_condition_index(model, name);
         if (index < 0) continue;
@@ -150,9 +152,12 @@ struct Engine {
     // Reference codes (.npy int32 [T,10]) by file path, kept the same way: a voice in
     // reference mode re-reads the same codes for every clause of a paragraph.
     std::map<std::string, std::vector<int32_t>> codes;
-    // The condition rows are the same for every passage, so they are worked out once (P10).
+    // The condition rows depend only on the loudness/brightness asked for, so they are cached
+    // with the values they were built for (P10) and rebuilt only when a voice overrides them.
     std::vector<int32_t> cond_buckets;
     bool              cond_ready = false;
+    double            cond_loudness = LOUDNESS_LUFS;
+    double            cond_fmax = FMAX_HZ;
     // Milliseconds the last passage spent in the backbone (CPU) and in the codec (NPU when
     // it runs there), for the settings dashboard.
     double            last_backbone_ms = 0;
@@ -419,6 +424,7 @@ struct Speech {
     const zac_model &    zac;
     Output &             out;
     int                  ncb;
+    int                  tail_silence;  // frames kept after a run-on cut (TAIL_SILENCE by default)
     std::vector<int32_t> rows;  // [n, ncb]; row r holds codebook c of frame r - c
     zac_stream           stream;
     std::vector<float>   pcm;
@@ -485,7 +491,7 @@ struct Speech {
         if (spoken < 0) return;  // silence to the end: the take went quiet by itself
         // Keep the pause the model left before the run-on, but no longer than a sentence
         // pause, and never the run-on itself.
-        const int cut = std::min(std::min(quiet + TAIL_SILENCE, spoken), limit);
+        const int cut = std::min(std::min(quiet + tail_silence, spoken), limit);
         if (cut < limit) audio.resize(static_cast<size_t>(cut - f0) * spf);
     }
 
@@ -671,7 +677,9 @@ Java_app_rogertts_speech_NativeTts_init(JNIEnv * env, jobject, jstring backbone,
 extern "C" JNIEXPORT jint JNICALL
 Java_app_rogertts_speech_NativeTts_synthesize(
     JNIEnv * env, jobject, jlong handle, jstring text, jstring voice, jstring codes, jstring language, jlong seed,
-    jint max_frames, jint lead_frames, jfloat cfg_scale, jobject sink) {
+    jint max_frames, jint lead_frames, jfloat cfg_scale, jfloat temperature, jint top_k, jfloat top_p,
+    jfloat min_p, jfloat rep_penalty, jint rep_window, jint rep_codebooks, jboolean greedy, jint tail_frames,
+    jfloat loudness_lufs, jfloat fmax_hz, jobject sink) {
     auto * engine = reinterpret_cast<Engine *>(handle);
     if (engine == nullptr) return STATUS_FAILED;
     engine->cancelled.store(false);
@@ -704,9 +712,16 @@ Java_app_rogertts_speech_NativeTts_synthesize(
         options.speaker_embedding = speaker->data();
     }
     const bool cfg = std::isfinite(cfg_scale) && cfg_scale > 0.0f && cfg_scale != 1.0f;
-    // The same rows for every passage: bucketed once per open model, not per clause.
-    if (!engine->cond_ready) {
-        engine->cond_buckets = condition_buckets(model);
+    // Non-finite (or absurd) values from an old/garbled caller fall back to the defaults, so
+    // an untuned call produces exactly the rows and sampling of the previous release.
+    const double loudness = std::isfinite(loudness_lufs) ? static_cast<double>(loudness_lufs) : LOUDNESS_LUFS;
+    const double fmax = std::isfinite(fmax_hz) && fmax_hz > 0.0f ? static_cast<double>(fmax_hz) : FMAX_HZ;
+    // Bucketed per open model and per (loudness, fmax) pair: a voice may override either, and
+    // the rows only change when the pair does, so the common case stays one check per clause.
+    if (!engine->cond_ready || engine->cond_loudness != loudness || engine->cond_fmax != fmax) {
+        engine->cond_buckets = condition_buckets(model, loudness, fmax);
+        engine->cond_loudness = loudness;
+        engine->cond_fmax = fmax;
         engine->cond_ready = true;
     }
     options.condition_buckets = engine->cond_buckets;
@@ -728,6 +743,16 @@ Java_app_rogertts_speech_NativeTts_synthesize(
     // Same seed, same audio: a cancelled load is retried from the byte it stopped at. A
     // retry's seed is derived from it, so a retried take comes out the same too.
     sampling.seed = static_cast<uint32_t>(static_cast<uint64_t>(seed) & 0xffffffffull);
+    // Per-voice sampler overrides (tune page). With the model defaults passed in — what an
+    // untuned voice sends — every field ends up equal to the struct's own default.
+    if (std::isfinite(temperature) && temperature > 0.0f) sampling.temperature = temperature;
+    if (top_k >= 0) sampling.top_k = top_k;
+    if (std::isfinite(top_p)) sampling.top_p = std::clamp(top_p, 0.0f, 1.0f);
+    if (std::isfinite(min_p)) sampling.min_p = std::clamp(min_p, 0.0f, 1.0f);
+    if (std::isfinite(rep_penalty) && rep_penalty > 0.0f) sampling.rep_penalty = rep_penalty;
+    if (rep_window >= 0) sampling.rep_window = rep_window;
+    if (rep_codebooks >= 0) sampling.rep_codebooks = std::min(rep_codebooks, static_cast<int>(model.hp.n_codebooks));
+    sampling.greedy = greedy != JNI_FALSE;
 
     const int ncb = static_cast<int>(model.hp.n_codebooks);
     const int prefill = prompt.prefill_frames;
@@ -736,7 +761,10 @@ Java_app_rogertts_speech_NativeTts_synthesize(
                lead ? 0 : static_cast<int64_t>(prefill) * zac_samples_per_frame(zac), zac_output_gain(zac, -1.0)};
     env->DeleteLocalRef(cls);
 
-    Speech speech{model, zac, out, ncb};
+    // The pause kept after a run-on cut (Speech::trim): a voice's tune page may set its own,
+    // negative/unset falls back to the previous constant.
+    const int tail_silence = tail_frames >= 0 ? std::min(tail_frames, 30) : TAIL_SILENCE;
+    Speech speech{model, zac, out, ncb, tail_silence};
     // The stream starts with the silence-prefill rows.
     const std::vector<int32_t> silence = zonos3_prefill_codes(model, prompt);
     for (int r = 0; r < prefill; ++r) speech.add(silence.data() + static_cast<size_t>(r) * ncb);

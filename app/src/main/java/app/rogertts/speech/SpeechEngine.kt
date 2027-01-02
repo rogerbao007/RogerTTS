@@ -12,6 +12,7 @@ import app.rogertts.util.ErrorCode
 import app.rogertts.voice.Language
 import app.rogertts.voice.TtsVoice
 import app.rogertts.voice.Prefs
+import app.rogertts.voice.ResolvedTune
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.util.ArrayDeque
 import java.util.concurrent.ScheduledFuture
@@ -125,15 +126,32 @@ class SpeechEngine @Inject constructor(
 
     // ── speaking ─────────────────────────────────────────────────────────────
 
-    /** True when finished, false when cancelled. Throws when the user has to be told something. */
-    fun synthesize(text: String, voice: TtsVoice, language: Language, seed: Long, lead: Lead, sink: PcmSink): Boolean {
+    /**
+     * True when finished, false when cancelled. Throws when the user has to be told something.
+     * [tune] is the voice's resolved overrides for this request (sampler, CFG, silence, loudness
+     * and reference/embedding mode); a continuation ([lead] == [Lead.NONE]) keeps its join at
+     * zero frames — only a passage opening gets the voice's lead-silence setting.
+     */
+    fun synthesize(
+        text: String,
+        voice: TtsVoice,
+        language: Language,
+        seed: Long,
+        lead: Lead,
+        tune: ResolvedTune,
+        sink: PcmSink,
+    ): Boolean {
         useLock.lock()
         try {
             val h = openLocked()
+            val leadFrames = if (lead == Lead.NONE) 0 else tune.leadFrames
             val status = NativeTts.synthesize(
                 h, text, voice.embedding.path,
-                if (voice.usesCodes) voice.codes!!.path else "",
-                language.code, seed, maxFrames(text), lead.frames, voice.cfgScale, sink,
+                if (tune.useReference) voice.codes!!.path else "",
+                language.code, seed, maxFrames(text), leadFrames, tune.cfgScale,
+                tune.temperature, tune.topK, tune.topP, tune.minP, tune.repPenalty,
+                tune.repWindow, tune.repCodebooks, tune.greedy, tune.tailFrames,
+                tune.loudnessLufs, tune.fmaxHz, sink,
             )
             runCatching {
                 // One native call for what this piece cost. The dashboard numbers are published

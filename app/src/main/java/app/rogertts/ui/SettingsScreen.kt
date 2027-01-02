@@ -56,6 +56,10 @@ import app.rogertts.model.DownloadState
 import app.rogertts.model.ModelSource
 import app.rogertts.voice.Language
 import app.rogertts.voice.TtsVoice
+import app.rogertts.voice.VoicePack
+import app.rogertts.voice.VoiceTune
+import app.rogertts.voice.VoiceTuneDefaults
+import app.rogertts.ui.IosFloatSliderRow
 import app.rogertts.ui.Ios
 import app.rogertts.ui.IosBadge
 import app.rogertts.ui.IosBarButton
@@ -86,6 +90,8 @@ private sealed interface Page {
     data object Main : Page
     data object Model : Page
     data class Voice(val language: Language) : Page
+    /** The per-voice tune page (voice list's 调参 button), keyed by voice id. */
+    data class VoiceTune(val voiceId: String) : Page
     data object Speech : Page
     data object Npu : Page
     data object Background : Page
@@ -106,6 +112,7 @@ private val PageSaver = Saver<Page, String>(
             Page.Main -> "main"
             Page.Model -> "model"
             is Page.Voice -> "voice:" + p.language.name
+            is Page.VoiceTune -> "tune:" + p.voiceId
             Page.Speech -> "speech"
             Page.Npu -> "npu"
             Page.Background -> "background"
@@ -120,6 +127,7 @@ private val PageSaver = Saver<Page, String>(
         when {
             s.startsWith("voice:") ->
                 Page.Voice(Language.entries.firstOrNull { it.name == s.removePrefix("voice:") } ?: Language.ZH)
+            s.startsWith("tune:") -> Page.VoiceTune(s.removePrefix("tune:"))
             s == "model" -> Page.Model
             s == "speech" -> Page.Speech
             s == "npu" -> Page.Npu
@@ -211,7 +219,25 @@ fun SettingsScreen(vm: SettingsViewModel = hiltViewModel()) {
                     )
                 },
             ) {
-                VoicePage(data, vm, voiceSelecting, { voiceSelecting = it }, previewing)
+                VoicePage(
+                    data, vm, voiceSelecting, { voiceSelecting = it }, previewing,
+                    onTune = { page = Page.VoiceTune(it) },
+                )
+            }
+        }
+        is Page.VoiceTune -> {
+            val voice = state.voices.firstOrNull { it.id == p.voiceId }
+            if (voice == null) {
+                // The voice was deleted while its tune page was open (rotation restored it).
+                LaunchedEffect(p.voiceId) { page = Page.Main }
+            } else {
+                val tunes by vm.tunes.collectAsStateWithLifecycle()
+                IosPage(
+                    title = voice.label,
+                    onBack = { page = Page.Voice(voice.language) },
+                ) {
+                    VoiceTunePage(voice, state, tunes[voice.id] ?: VoiceTune(), vm, previewing)
+                }
             }
         }
         Page.Speech -> IosPage(stringResource(R.string.section_speech), { page = Page.Main }) {
@@ -416,6 +442,7 @@ private fun VoicePage(
     selecting: Boolean,
     onSelecting: (Boolean) -> Unit,
     previewing: Boolean,
+    onTune: (String) -> Unit,
 ) {
     val items = data.items
     var query by remember { mutableStateOf("") }
@@ -571,6 +598,7 @@ private fun VoicePage(
                     onToggle = onToggle,
                     onSelect = onSelect,
                     onPreview = onPreview,
+                    onTune = onTune,
                 )
             }
             item(key = "pack-hint", contentType = "hint") {
@@ -595,6 +623,7 @@ private fun VoiceCardItem(
     onToggle: (String) -> Unit,
     onSelect: (String) -> Unit,
     onPreview: (String) -> Unit,
+    onTune: (String) -> Unit,
 ) {
     val c = LocalIosColors.current
     val shape = RoundedCornerShape(
@@ -634,19 +663,341 @@ private fun VoiceCardItem(
                     selected = selected,
                     leading = { IosRadioButton(selected = selected, onClick = { onSelect(item.id) }) },
                     trailing = {
-                        IosButton(
-                            text = stringResource(R.string.voice_preview),
-                            onClick = { onPreview(item.id) },
-                            kind = IosButtonKind.Subtle,
-                            enabled = !previewing,
-                            compact = true,
-                        )
+                        // Two separate buttons in the row's trailing slot: tapping them must
+                        // not select the voice (they consume the tap), while tapping anywhere
+                        // else on the row still picks it as the default.
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            IosButton(
+                                text = stringResource(R.string.voice_tune),
+                                onClick = { onTune(item.id) },
+                                kind = IosButtonKind.Subtle,
+                                compact = true,
+                            )
+                            IosButton(
+                                text = stringResource(R.string.voice_preview),
+                                onClick = { onPreview(item.id) },
+                                kind = IosButtonKind.Subtle,
+                                enabled = !previewing,
+                                compact = true,
+                            )
+                        }
                     },
                 )
             }
             if (!last) IosDivider(startIndent = 50.dp)
         }
     }
+}
+
+private fun fmt2(v: Float): String = String.format(Locale.US, "%.2f", v)
+
+private fun fmt1(v: Float): String = String.format(Locale.US, "%.1f", v)
+
+/** Snaps a slider's continuous value onto its step so the stored tune stays clean (0.75, 0.69...). */
+private fun snap(v: Float, step: Float): Float = (v / step).roundToInt() * step
+
+/**
+ * The per-voice tune page: every synthesis parameter of one voice, each slider either
+ * following the global setting / model default or overriding it for this voice only.
+ * Edits are stored on commit (slider release, switch flip, a valid number) so "试听"
+ * right below always synthesizes with exactly what the page shows.
+ */
+@Composable
+private fun VoiceTunePage(
+    voice: TtsVoice,
+    state: SettingsViewModel.UiState,
+    tune: VoiceTune,
+    vm: SettingsViewModel,
+    previewing: Boolean,
+) {
+    val id = voice.id
+    val edit: ((VoiceTune) -> VoiceTune) -> Unit = { block -> vm.updateTune(id, block) }
+    val c = LocalIosColors.current
+    val hasCodes = voice.codes?.isFile == true
+    // Mirrors VoiceTune.resolve: a reference override only holds when the voice has codes.
+    val useReference = when (tune.mode) {
+        VoicePack.MODE_REFERENCE -> hasCodes
+        VoicePack.MODE_EMBEDDING -> false
+        else -> voice.usesCodes
+    }
+
+    if (!tune.isEmpty()) {
+        IosSectionFooter(stringResource(R.string.tune_overrides, tune.overrideCount()))
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        IosButton(
+            text = stringResource(R.string.voice_preview),
+            onClick = { vm.preview(id) },
+            kind = IosButtonKind.Accent,
+            enabled = !previewing,
+        )
+        IosButton(
+            text = stringResource(R.string.tune_reset),
+            onClick = { vm.clearTune(id) },
+            kind = IosButtonKind.Danger,
+            enabled = !tune.isEmpty(),
+        )
+    }
+
+    IosSectionHeader(stringResource(R.string.tune_section_basic))
+    IosCard {
+        IosSliderRow(
+            label = stringResource(R.string.section_speed),
+            value = (tune.speedPercent ?: state.speedPercent).coerceIn(
+                VoiceTuneDefaults.SPEED_MIN, VoiceTuneDefaults.SPEED_MAX,
+            ),
+            valueText = { v ->
+                val s = stringResource(R.string.speed_value, v)
+                if (tune.speedPercent == null) stringResource(R.string.tune_follow_global, s) else s
+            },
+            range = 50f..200f,
+            onCommit = { v -> edit { it.copy(speedPercent = v) } },
+        )
+        IosDivider()
+        IosSliderRow(
+            label = stringResource(R.string.section_pitch),
+            value = (tune.pitchPercent ?: state.pitchPercent).coerceIn(
+                VoiceTuneDefaults.PITCH_MIN, VoiceTuneDefaults.PITCH_MAX,
+            ),
+            valueText = { v ->
+                val s = stringResource(R.string.speed_value, v)
+                if (tune.pitchPercent == null) stringResource(R.string.tune_follow_global, s) else s
+            },
+            range = 70f..130f,
+            onCommit = { v -> edit { it.copy(pitchPercent = v) } },
+        )
+        IosDivider()
+        IosSliderRow(
+            label = stringResource(R.string.section_max_sentence),
+            value = (tune.maxSentenceLength ?: state.maxSentenceLength).coerceIn(
+                VoiceTuneDefaults.MAX_SENTENCE_MIN, VoiceTuneDefaults.MAX_SENTENCE_MAX,
+            ),
+            valueText = { v ->
+                val s = stringResource(R.string.max_sentence_value, v)
+                if (tune.maxSentenceLength == null) stringResource(R.string.tune_follow_global, s) else s
+            },
+            range = 32f..256f,
+            onCommit = { v -> edit { it.copy(maxSentenceLength = v) } },
+        )
+        IosDivider()
+        IosFloatSliderRow(
+            label = stringResource(R.string.tune_cfg),
+            value = (tune.cfgScale ?: voice.cfgScale).coerceIn(0f, 5f),
+            valueText = { v ->
+                val s = fmt2(v)
+                if (tune.cfgScale == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..5f,
+            onCommit = { v -> edit { it.copy(cfgScale = snap(v, 0.05f)) } },
+        )
+        IosDivider()
+        Box(Modifier.padding(horizontal = 16.dp, vertical = 10.dp)) {
+            TuneSeedRow(
+                voiceSeed = voice.seed,
+                override = tune.seed,
+                onValue = { value -> edit { it.copy(seed = value) } },
+            )
+        }
+        IosDivider()
+        IosListItem(
+            title = stringResource(R.string.tune_mode_embedding),
+            subtitle = stringResource(R.string.tune_mode_embedding_desc),
+            selected = !useReference,
+            leading = {
+                IosRadioButton(
+                    selected = !useReference,
+                    onClick = { edit { it.copy(mode = VoicePack.MODE_EMBEDDING) } },
+                )
+            },
+            trailing = {},
+            onClick = { edit { it.copy(mode = VoicePack.MODE_EMBEDDING) } },
+        )
+        IosDivider()
+        IosListItem(
+            title = stringResource(R.string.tune_mode_reference),
+            subtitle = stringResource(
+                if (hasCodes) R.string.tune_mode_reference_desc else R.string.tune_mode_no_codes,
+            ),
+            titleColor = if (hasCodes) null else c.textTertiary,
+            selected = useReference,
+            leading = {
+                IosRadioButton(
+                    selected = useReference,
+                    onClick = { if (hasCodes) edit { it.copy(mode = VoicePack.MODE_REFERENCE) } },
+                )
+            },
+            trailing = {},
+            onClick = if (hasCodes) ({ edit { it.copy(mode = VoicePack.MODE_REFERENCE) } }) else null,
+        )
+    }
+
+    IosSectionHeader(stringResource(R.string.tune_section_sampling))
+    IosCard {
+        IosFloatSliderRow(
+            label = stringResource(R.string.tune_temperature),
+            value = (tune.temperature ?: VoiceTuneDefaults.TEMPERATURE).coerceIn(0.1f, 2f),
+            valueText = { v ->
+                val s = fmt2(v)
+                if (tune.temperature == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0.1f..2f,
+            onCommit = { v -> edit { it.copy(temperature = snap(v, 0.01f)) } },
+        )
+        IosDivider()
+        IosSliderRow(
+            label = stringResource(R.string.tune_top_k),
+            value = (tune.topK ?: VoiceTuneDefaults.TOP_K).coerceIn(0, 200),
+            valueText = { v ->
+                val s = v.toString()
+                if (tune.topK == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..200f,
+            onCommit = { v -> edit { it.copy(topK = v) } },
+        )
+        IosDivider()
+        IosFloatSliderRow(
+            label = stringResource(R.string.tune_top_p),
+            value = (tune.topP ?: VoiceTuneDefaults.TOP_P).coerceIn(0f, 1f),
+            valueText = { v ->
+                val s = fmt2(v)
+                if (tune.topP == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..1f,
+            onCommit = { v -> edit { it.copy(topP = snap(v, 0.01f)) } },
+        )
+        IosDivider()
+        IosFloatSliderRow(
+            label = stringResource(R.string.tune_min_p),
+            value = (tune.minP ?: VoiceTuneDefaults.MIN_P).coerceIn(0f, 1f),
+            valueText = { v ->
+                val s = fmt2(v)
+                if (tune.minP == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..1f,
+            onCommit = { v -> edit { it.copy(minP = snap(v, 0.01f)) } },
+        )
+        IosDivider()
+        IosFloatSliderRow(
+            label = stringResource(R.string.tune_rep_penalty),
+            value = (tune.repPenalty ?: VoiceTuneDefaults.REP_PENALTY).coerceIn(1f, 3f),
+            valueText = { v ->
+                val s = fmt2(v)
+                if (tune.repPenalty == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 1f..3f,
+            onCommit = { v -> edit { it.copy(repPenalty = snap(v, 0.05f)) } },
+        )
+        IosDivider()
+        IosSliderRow(
+            label = stringResource(R.string.tune_rep_window),
+            value = (tune.repWindow ?: VoiceTuneDefaults.REP_WINDOW).coerceIn(0, 256),
+            valueText = { v ->
+                val s = v.toString()
+                if (tune.repWindow == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..256f,
+            onCommit = { v -> edit { it.copy(repWindow = v) } },
+        )
+        IosDivider()
+        IosSliderRow(
+            label = stringResource(R.string.tune_rep_codebooks),
+            value = (tune.repCodebooks ?: VoiceTuneDefaults.REP_CODEBOOKS).coerceIn(0, 10),
+            valueText = { v ->
+                val s = v.toString()
+                if (tune.repCodebooks == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..10f,
+            onCommit = { v -> edit { it.copy(repCodebooks = v) } },
+        )
+        IosDivider()
+        IosSwitchRow(
+            title = stringResource(R.string.tune_greedy),
+            desc = stringResource(R.string.tune_greedy_desc),
+            checked = tune.greedy ?: VoiceTuneDefaults.GREEDY,
+            onChange = { on ->
+                edit { it.copy(greedy = if (on == VoiceTuneDefaults.GREEDY) null else on) }
+            },
+        )
+    }
+
+    IosSectionHeader(stringResource(R.string.tune_section_silence))
+    IosCard {
+        IosSliderRow(
+            label = stringResource(R.string.tune_lead),
+            value = (tune.leadFrames ?: VoiceTuneDefaults.LEAD_FRAMES).coerceIn(0, 30),
+            valueText = { v ->
+                val s = stringResource(R.string.tune_frames_value, v)
+                if (tune.leadFrames == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..30f,
+            onCommit = { v -> edit { it.copy(leadFrames = v) } },
+        )
+        IosDivider()
+        IosSliderRow(
+            label = stringResource(R.string.tune_tail),
+            value = (tune.tailFrames ?: VoiceTuneDefaults.TAIL_FRAMES).coerceIn(0, 30),
+            valueText = { v ->
+                val s = stringResource(R.string.tune_frames_value, v)
+                if (tune.tailFrames == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 0f..30f,
+            onCommit = { v -> edit { it.copy(tailFrames = v) } },
+        )
+    }
+
+    IosSectionHeader(stringResource(R.string.tune_section_loudness))
+    IosCard {
+        IosFloatSliderRow(
+            label = stringResource(R.string.tune_loudness),
+            value = (tune.loudnessLufs ?: VoiceTuneDefaults.LOUDNESS_LUFS).coerceIn(-30f, -10f),
+            valueText = { v ->
+                val s = stringResource(R.string.tune_lufs_value, fmt1(v))
+                if (tune.loudnessLufs == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = -30f..-10f,
+            onCommit = { v -> edit { it.copy(loudnessLufs = snap(v, 0.5f)) } },
+        )
+        IosDivider()
+        IosSliderRow(
+            label = stringResource(R.string.tune_fmax),
+            value = (tune.fmaxHz?.roundToInt() ?: VoiceTuneDefaults.FMAX_HZ.roundToInt()).coerceIn(4000, 22000),
+            valueText = { v ->
+                val s = stringResource(R.string.tune_hz_value, v)
+                if (tune.fmaxHz == null) stringResource(R.string.tune_follow_default, s) else s
+            },
+            range = 4000f..22000f,
+            onCommit = { v -> edit { it.copy(fmaxHz = v.toFloat()) } },
+        )
+    }
+    IosSectionFooter(stringResource(R.string.tune_hint))
+}
+
+/**
+ * Seed-offset field. Kept as local text so "-" or an empty field can be typed; every
+ * valid number is stored immediately and an empty field clears the override (the voice
+ * pack's own seed applies again). Text is only cleared when the override is reset from
+ * outside (恢复默认), never while the user is halfway through typing a number.
+ */
+@Composable
+private fun TuneSeedRow(voiceSeed: Long, override: Long?, onValue: (Long?) -> Unit) {
+    var text by remember { mutableStateOf(override?.toString() ?: "") }
+    LaunchedEffect(override) {
+        if (override == null && text.toLongOrNull() != null) text = ""
+    }
+    val effective = override ?: voiceSeed
+    IosTextField(
+        value = text,
+        onValueChange = { raw ->
+            val filtered = raw.filterIndexed { i, ch -> ch.isDigit() || (i == 0 && ch == '-') }.take(19)
+            text = filtered
+            onValue(filtered.toLongOrNull())
+        },
+        label = stringResource(R.string.tune_seed_label, voiceSeed),
+        placeholder = effective.toString(),
+    )
 }
 
 @Composable

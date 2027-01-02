@@ -18,6 +18,7 @@ import app.rogertts.voice.Language
 import app.rogertts.voice.TtsVoice
 import app.rogertts.voice.Prefs
 import app.rogertts.voice.PreviewPlayer
+import app.rogertts.voice.VoiceTune
 import app.rogertts.voice.VoiceStore
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -92,6 +93,10 @@ class SettingsViewModel @Inject constructor(
     private val _previewing = MutableStateFlow(false)
     val previewing: StateFlow<Boolean> = _previewing.asStateFlow()
 
+    /** Per-voice overrides of the synthesis parameters, keyed by voice id (empty = all defaults). */
+    private val _tunes = MutableStateFlow<Map<String, VoiceTune>>(emptyMap())
+    val tunes: StateFlow<Map<String, VoiceTune>> = _tunes.asStateFlow()
+
     /** Speed in bytes per second; null while still measuring. */
     private val _speeds = MutableStateFlow<Map<ModelSource, Long?>>(emptyMap())
     val speeds: StateFlow<Map<ModelSource, Long?>> = _speeds.asStateFlow()
@@ -118,6 +123,8 @@ class SettingsViewModel @Inject constructor(
             }
         }
         refreshLocal()
+        // One small JSON file: read it up front so the tune page opens with the stored values.
+        _tunes.value = prefs.tunes.all()
         // The voice folder is filesDir: parse it (and copy the built-in assets on first launch) off
         // the main thread, then publish. Pages show their empty state until this lands.
         viewModelScope.launch {
@@ -194,6 +201,25 @@ class SettingsViewModel @Inject constructor(
         val voice = _state.value.voices.firstOrNull { it.id == id } ?: return
         prefs.setDefaultVoice(voice.language, id)
         _state.update { it.copy(defaultZh = prefs.defaultVoiceZh, defaultEn = prefs.defaultVoiceEn) }
+    }
+
+    /**
+     * Applies [edit] to a voice's overrides and persists the result. A field edited back to
+     * "follow default" becomes null again; an all-null tune removes the voice's entry.
+     * The store is small and synchronous: committing on slider release / on a valid number
+     * keeps an audition right after the edit reading exactly what the page shows.
+     */
+    fun updateTune(voiceId: String, edit: (VoiceTune) -> VoiceTune) {
+        val next = edit(_tunes.value[voiceId] ?: prefs.tunes.get(voiceId)).clamped()
+        prefs.tunes.put(voiceId, next)
+        _tunes.update { if (next.isEmpty()) it - voiceId else it + (voiceId to next) }
+    }
+
+    /** Drops every override of [voiceId] so it follows the global settings and model defaults again. */
+    fun clearTune(voiceId: String) {
+        prefs.tunes.clear(voiceId)
+        _tunes.update { it - voiceId }
+        _state.update { it.copy(message = context.getString(R.string.tune_reset_done)) }
     }
 
     fun deleteVoice(id: String) {

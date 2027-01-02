@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.core.content.edit
 import app.rogertts.voice.Language
 import dagger.hilt.android.qualifiers.ApplicationContext
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -11,6 +12,13 @@ import javax.inject.Singleton
 @Singleton
 class Prefs @Inject constructor(@param:ApplicationContext context: Context) {
     private val sp = context.getSharedPreferences("tts", Context.MODE_PRIVATE)
+
+    /**
+     * Per-voice synthesis overrides (the voice list's tune page), one JSON file in filesDir
+     * keyed by voice id. Exposed as a store rather than a single preference string so the
+     * synthesis path can read one voice without parsing the whole map per piece.
+     */
+    val tunes: VoiceTuneStore = VoiceTuneStore(File(context.filesDir, "voice_tune.json"))
 
     /** Voice code chosen as the default for a language; empty means "first voice of the language". */
     var defaultVoiceZh: String

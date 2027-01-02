@@ -515,6 +515,77 @@ fun IosSliderRow(
     }
 }
 
+/**
+ * The float-valued twin of [IosSliderRow] (the per-voice tune page's temperature, top-p,
+ * loudness...). Same drag/persist-on-release rules: dragging only moves a local value and
+ * [onCommit] writes the setting once, on release, so a drag never rewrites the tune file
+ * dozens of times a second. The caller rounds [onCommit]'s value to its own step.
+ */
+@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+@Composable
+fun IosFloatSliderRow(
+    label: String,
+    value: Float,
+    valueText: @Composable (Float) -> String,
+    range: ClosedFloatingPointRange<Float>,
+    onCommit: (Float) -> Unit,
+) {
+    val c = LocalIosColors.current
+    val t = LocalIosType.current
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableStateOf(value) }
+    LaunchedEffect(value) { if (!dragging) dragValue = value }
+    val shown = dragValue
+    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(label, style = t.body, color = c.text, modifier = Modifier.weight(1f))
+            Text(valueText(shown), style = t.body, color = c.textSecondary)
+        }
+        Slider(
+            value = shown,
+            onValueChange = {
+                dragging = true
+                dragValue = it
+            },
+            onValueChangeFinished = {
+                dragging = false
+                onCommit(dragValue)
+            },
+            valueRange = range,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 4.dp)
+                .layout { measurable, constraints ->
+                    val extra = 12.dp.roundToPx()
+                    val w = constraints.maxWidth + extra * 2
+                    val placeable = measurable.measure(constraints.copy(minWidth = w, maxWidth = w))
+                    layout(constraints.maxWidth, placeable.height) { placeable.place(-extra, 0) }
+                },
+            thumb = {
+                Box(
+                    Modifier
+                        .size(24.dp)
+                        .shadow(2.dp, CircleShape, clip = false)
+                        .clip(CircleShape)
+                        .background(Color.White),
+                )
+            },
+            track = { state ->
+                val fraction = ((state.value - range.start) / (range.endInclusive - range.start)).coerceIn(0f, 1f)
+                Canvas(Modifier.fillMaxWidth().height(4.dp)) {
+                    val r = CornerRadius(size.height / 2, size.height / 2)
+                    drawRoundRect(color = c.fill, cornerRadius = r, size = size)
+                    drawRoundRect(color = c.accent, cornerRadius = r, size = Size(size.width * fraction, size.height))
+                }
+            },
+            colors = SliderDefaults.colors(
+                activeTickColor = Color.Transparent,
+                inactiveTickColor = Color.Transparent,
+            ),
+        )
+    }
+}
+
 /** iOS-style search field: 10 dp corners, filled, optional label, clear button when non-empty. */
 @Composable
 fun IosTextField(

@@ -50,12 +50,16 @@ class PreviewPlayer @Inject constructor(
                     writtenFrames += n
                 }
                 val clean = cleanForTts(text, stripEmoji = prefs.stripEmoji, dropBrackets = prefs.dropBrackets)
-                val speed = Speed(prefs.speedPercent / 100f, prefs.pitchPercent / 100f, NativeTts.SAMPLE_RATE)
-                val pieces = speechPieces(clean, prefs.maxSentenceLength)
+                // The voice's tune-page overrides take effect on the very next audition: read
+                // them once per sample so speed, splitting and every piece see the same values.
+                val tune = prefs.tunes.get(voice.id)
+                    .resolve(voice, prefs.speedPercent, prefs.pitchPercent, prefs.maxSentenceLength)
+                val speed = Speed(tune.speedPercent / 100f, tune.pitchPercent / 100f, NativeTts.SAMPLE_RATE)
+                val pieces = speechPieces(clean, tune.maxSentenceLength)
                 for ((index, piece) in pieces.withIndex()) {
-                    val seed = (if (prefs.randomSeed) Random.nextLong() else seedOf(voice.id, voice.language, piece)) + voice.seed
+                    val seed = (if (prefs.randomSeed) Random.nextLong() else seedOf(voice.id, voice.language, piece)) + tune.seedOffset
                     val lead = if (index == 0) Lead.SENTENCE else Lead.NONE
-                    val ok = engine.synthesize(piece, voice, voice.language, seed, lead) { pcm, n ->
+                    val ok = engine.synthesize(piece, voice, voice.language, seed, lead, tune) { pcm, n ->
                         speed.feed(pcm, n, ::emit)
                         true
                     }

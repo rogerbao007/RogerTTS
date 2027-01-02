@@ -30,7 +30,9 @@ import app.rogertts.speech.speechPieces
 import app.rogertts.util.AppException
 import app.rogertts.voice.Language
 import app.rogertts.voice.Prefs
+import app.rogertts.voice.ResolvedTune
 import app.rogertts.voice.Speed
+import app.rogertts.voice.resolve
 import app.rogertts.voice.VoiceStore
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.Locale
@@ -203,6 +205,10 @@ class ZonosTtsService : TextToSpeechService() {
             callback.error(TextToSpeech.ERROR_SYNTHESIS)
             return
         }
+        // The voice's own tune-page overrides (speed, pitch, splitting, sampler...) win over
+        // the global settings; without overrides this resolves to the global values.
+        val tune = prefs.tunes.get(voice.id)
+            .resolve(voice, prefs.speedPercent, prefs.pitchPercent, prefs.maxSentenceLength)
         val started = callback.start(NativeTts.SAMPLE_RATE, AudioFormat.ENCODING_PCM_16BIT, 1)
         if (started != TextToSpeech.SUCCESS) {
             app.rogertts.device.DiagLog.w(TAG, "callback.start refused: $started")
@@ -214,8 +220,8 @@ class ZonosTtsService : TextToSpeechService() {
         }
         // The framework's rate is an integer percent (100 = the voice's own speed).
         val asked = request.speechRate.coerceIn(25, 300) / 100f
-        val rate = (asked * prefs.speedPercent / 100f).coerceIn(0.25f, 3f)
-        val pitch = (prefs.pitchPercent / 100f).coerceIn(0.7f, 1.3f)
+        val rate = (asked * tune.speedPercent / 100f).coerceIn(0.25f, 3f)
+        val pitch = (tune.pitchPercent / 100f).coerceIn(0.7f, 1.3f)
         val volume = runCatching {
             request.params.getFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, 1f)
         }.getOrDefault(1f).coerceIn(0f, 1f)
@@ -249,7 +255,7 @@ class ZonosTtsService : TextToSpeechService() {
         val counts = LongArray(2) // samples delivered, pieces spoken
         val t0 = android.os.SystemClock.elapsedRealtime()
         try {
-            ok = speak(text, voice, language, rate, pitch, volume, stop, callback, counts)
+            ok = speak(text, voice, language, tune, rate, pitch, volume, stop, callback, counts)
         } catch (e: AppException) {
             failure = e.message
             app.rogertts.device.DiagLog.w(TAG, "synthesis failed: ${e.message}", e)
@@ -315,6 +321,7 @@ class ZonosTtsService : TextToSpeechService() {
         text: String,
         voice: app.rogertts.voice.TtsVoice,
         language: Language,
+        tune: ResolvedTune,
         rate: Float,
         pitch: Float,
         volume: Float,
@@ -353,7 +360,7 @@ class ZonosTtsService : TextToSpeechService() {
             }
         }
 
-        val pieces = speechPieces(text, prefs.maxSentenceLength)
+        val pieces = speechPieces(text, tune.maxSentenceLength)
         counts[1] = pieces.size.toLong()
         app.rogertts.device.DiagLog.w(TAG, "pieces=${pieces.size} longest=${pieces.maxOfOrNull { it.length } ?: 0}")
         var first = true
@@ -365,6 +372,14 @@ class ZonosTtsService : TextToSpeechService() {
                 if (stop.get()) return false
                 val segVoice = if (latin && enVoice != null) enVoice else voice
                 val segLang = if (latin && enVoice != null) Language.EN else language
+                // An English segment may be spoken by a different voice, so it carries that
+                // voice's own overrides rather than the request voice's.
+                val segTune = if (segVoice === voice) {
+                    tune
+                } else {
+                    prefs.tunes.get(segVoice.id)
+                        .resolve(segVoice, prefs.speedPercent, prefs.pitchPercent, prefs.maxSentenceLength)
+                }
                 val lead = if (first) Lead.SENTENCE else Lead.NONE
                 first = false
                 val sink = app.rogertts.speech.PcmSink { pcm, count ->
@@ -375,8 +390,8 @@ class ZonosTtsService : TextToSpeechService() {
                         true
                     }
                 }
-                val seed = (if (prefs.randomSeed) Random.nextLong() else seedOf(segVoice.id, segLang, seg)) + segVoice.seed
-                val ok = engine.synthesize(seg, segVoice, segLang, seed, lead, sink)
+                val seed = (if (prefs.randomSeed) Random.nextLong() else seedOf(segVoice.id, segLang, seg)) + segTune.seedOffset
+                val ok = engine.synthesize(seg, segVoice, segLang, seed, lead, segTune, sink)
                 if (!ok) return false
             }
         }
