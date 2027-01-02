@@ -381,6 +381,17 @@ std::string spoken(const Engine & engine, const std::string & text, const std::s
 
 // Hands decoded audio to Kotlin: drops the first `skip` samples, applies the codec's
 // headroom gain and the runtime's soft limiter, as the server's output stage does.
+// Loudness levelling, cheap on purpose: every emitted window is scaled toward the same
+// speech RMS (about -20 dBFS, what sample takes measured) so one sentence does not come
+// out louder than the next, or a voice louder than another. One multiply-add per sample,
+// no buffering and no added latency; the gain only moves at window boundaries and is
+// clamped to ±6 dB, so a pause or a shout cannot swing it.
+constexpr float AGC_TARGET_RMS = 0.10f;
+constexpr float AGC_GATE = 0.01f;      // samples quieter than this are pauses, not speech
+constexpr float AGC_MIN_GAIN = 0.5f;
+constexpr float AGC_MAX_GAIN = 2.0f;
+constexpr float AGC_SMOOTH = 0.5f;     // how far the gain moves toward a window's wish
+
 // The silence-prefill frames are dropped only for a passage that joins straight onto the
 // one before; otherwise they are the pause the passage opens with (Lead in NativeTts.kt).
 struct Output {
@@ -389,6 +400,7 @@ struct Output {
     jmethodID on_pcm;
     int64_t   skip;
     float     gain;
+    float     level = 0.0f;  // AGC gain for the next window; 0 = not set yet
     bool      stopped = false;  // the reader no longer wants it, or the call failed
 
     void emit(std::vector<float> & pcm) {
@@ -400,6 +412,21 @@ struct Output {
         }
         if (pcm.empty()) return;
         for (float & v : pcm) v *= gain;
+        // Speech energy only (a window may open with the passage's silence prefill): the
+        // first speech window of a passage is levelled outright — a new passage starts a
+        // new Output — and later windows ease toward the target so the gain itself is
+        // never heard.
+        double sum = 0.0;
+        int active = 0;
+        for (float v : pcm) {
+            if (std::fabs(v) > AGC_GATE) { sum += static_cast<double>(v) * v; ++active; }
+        }
+        if (active > 0) {
+            const float rms = static_cast<float>(std::sqrt(sum / static_cast<double>(active)));
+            const float want = std::clamp(AGC_TARGET_RMS / rms, AGC_MIN_GAIN, AGC_MAX_GAIN);
+            level = level <= 0.0f ? want : level + (want - level) * AGC_SMOOTH;
+        }
+        if (level > 0.0f) for (float & v : pcm) v *= level;
         zonos3_soft_limit(pcm.data(), pcm.size());
 
         const auto n = static_cast<jsize>(pcm.size());
